@@ -21,9 +21,11 @@ constructor {
 
 service Factory {
   AddPair : (token0: actor_id, token1: actor_id, pair_address: actor_id) -> null;
+  ChangeAdmin : (new_admin: actor_id) -> null;
   ChangeFeeTo : (fee_to: actor_id) -> null;
   ChangeTreasuryId : (new_treasury_id: actor_id) -> null;
   CreatePair : (token0: actor_id, token1: actor_id) -> null;
+  query Admin : () -> actor_id;
   query FeeTo : () -> actor_id;
   query GetPair : (token0: actor_id, token1: actor_id) -> actor_id;
   query Pairs : () -> vec struct { struct { actor_id, actor_id }, actor_id };

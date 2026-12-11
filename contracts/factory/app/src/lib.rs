@@ -173,6 +173,21 @@ impl FactoryService {
     }
 
     #[export]
+    pub fn change_admin(&mut self, new_admin: ActorId) {
+        let state = self.get_mut();
+        if msg::source() != state.admin {
+            panic!("Not admin")
+        }
+
+        state.admin = new_admin;
+    }
+
+    #[export]
+    pub fn admin(&self) -> ActorId {
+        self.get().admin
+    }
+
+    #[export]
     pub fn fee_to(&self) -> ActorId {
         self.get().fee_to
     }

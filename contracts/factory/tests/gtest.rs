@@ -228,3 +228,38 @@ async fn factory_change_treasury_id_admin_only() {
 
     assert_eq!(factory.treasury_id().await.unwrap(), new_treasury);
 }
+
+#[tokio::test]
+async fn factory_change_admin_transfers_admin_permissions() {
+    let (env, mut factory, _) = deploy_factory().await;
+    let admin = ActorId::from(ADMIN_ID);
+    let next_admin = ActorId::from(USER_ID);
+    let treasury = ActorId::from(902u64);
+    env.system().mint_to(next_admin, 100 * ONE_VARA);
+
+    assert_eq!(
+        factory
+            .admin()
+            .with_params(|p| p.with_actor_id(next_admin))
+            .await
+            .unwrap(),
+        admin,
+    );
+    assert!(factory
+        .change_admin(next_admin)
+        .with_params(|p| p.with_actor_id(next_admin))
+        .await
+        .is_err());
+    assert_eq!(factory.admin().await.unwrap(), admin);
+
+    factory.change_admin(next_admin).await.unwrap();
+    assert_eq!(factory.admin().await.unwrap(), next_admin);
+    assert!(factory.change_treasury_id(treasury).await.is_err());
+
+    factory
+        .change_treasury_id(treasury)
+        .with_params(|p| p.with_actor_id(next_admin))
+        .await
+        .unwrap();
+    assert_eq!(factory.treasury_id().await.unwrap(), treasury);
+}

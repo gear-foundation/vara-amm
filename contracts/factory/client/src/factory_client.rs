@@ -59,6 +59,10 @@ pub mod factory {
             token1: ActorId,
             pair_address: ActorId,
         ) -> sails_rs::client::PendingCall<io::AddPair, Self::Env>;
+        fn change_admin(
+            &mut self,
+            new_admin: ActorId,
+        ) -> sails_rs::client::PendingCall<io::ChangeAdmin, Self::Env>;
         fn change_fee_to(
             &mut self,
             fee_to: ActorId,
@@ -72,6 +76,7 @@ pub mod factory {
             token0: ActorId,
             token1: ActorId,
         ) -> sails_rs::client::PendingCall<io::CreatePair, Self::Env>;
+        fn admin(&self) -> sails_rs::client::PendingCall<io::Admin, Self::Env>;
         fn fee_to(&self) -> sails_rs::client::PendingCall<io::FeeTo, Self::Env>;
         fn get_pair(
             &self,
@@ -92,6 +97,12 @@ pub mod factory {
         ) -> sails_rs::client::PendingCall<io::AddPair, Self::Env> {
             self.pending_call((token0, token1, pair_address))
         }
+        fn change_admin(
+            &mut self,
+            new_admin: ActorId,
+        ) -> sails_rs::client::PendingCall<io::ChangeAdmin, Self::Env> {
+            self.pending_call((new_admin,))
+        }
         fn change_fee_to(
             &mut self,
             fee_to: ActorId,
@@ -110,6 +121,9 @@ pub mod factory {
             token1: ActorId,
         ) -> sails_rs::client::PendingCall<io::CreatePair, Self::Env> {
             self.pending_call((token0, token1))
+        }
+        fn admin(&self) -> sails_rs::client::PendingCall<io::Admin, Self::Env> {
+            self.pending_call(())
         }
         fn fee_to(&self) -> sails_rs::client::PendingCall<io::FeeTo, Self::Env> {
             self.pending_call(())
@@ -132,9 +146,11 @@ pub mod factory {
     pub mod io {
         use super::*;
         sails_rs::io_struct_impl!(AddPair (token0: ActorId, token1: ActorId, pair_address: ActorId) -> ());
+        sails_rs::io_struct_impl!(ChangeAdmin (new_admin: ActorId) -> ());
         sails_rs::io_struct_impl!(ChangeFeeTo (fee_to: ActorId) -> ());
         sails_rs::io_struct_impl!(ChangeTreasuryId (new_treasury_id: ActorId) -> ());
         sails_rs::io_struct_impl!(CreatePair (token0: ActorId, token1: ActorId) -> ());
+        sails_rs::io_struct_impl!(Admin () -> ActorId);
         sails_rs::io_struct_impl!(FeeTo () -> ActorId);
         sails_rs::io_struct_impl!(GetPair (token0: ActorId, token1: ActorId) -> ActorId);
         sails_rs::io_struct_impl!(Pairs () -> Vec<((ActorId,ActorId,),ActorId,)>);
