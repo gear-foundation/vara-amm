@@ -1,16 +1,12 @@
-use sails_client_gen::ClientGenerator;
+use sails_rs::ClientGenerator;
 use std::{env, path::PathBuf};
 
 fn main() {
-    let out_dir_path = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let idl_file_path = out_dir_path.join("pair.idl");
-
-    // Generate IDL file for the program
-    sails_idl_gen::generate_idl_to_file::<pair_app::PairProgram>(&idl_file_path).unwrap();
-
-    // Generate client code from IDL file
-    ClientGenerator::from_idl_path(&idl_file_path)
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let idl = out.join("pair.idl");
+    sails_rs::generate_idl_to_file::<pair_app::PairProgram>(Some("Pair"), &idl).unwrap();
+    ClientGenerator::from_idl_path(&idl)
         .with_mocks("mocks")
-        .generate_to(PathBuf::from(env::var("OUT_DIR").unwrap()).join("pair_client.rs"))
+        .generate_to(out.join("pair_client.rs"))
         .unwrap();
 }

@@ -1,6 +1,6 @@
 use crate::*;
+use pair_client::pair::LockState;
 use pair_client::vft::Vft;
-use pair_client::LockState;
 pub fn calculate_price_token0_in_token1(
     reserve0: U256,
     reserve1: U256,
@@ -59,6 +59,7 @@ async fn test_exact_input_swap_low_price_impact() {
         )
         .with_params(|args| args.with_actor_id(lp_user))
         .await
+        .unwrap()
         .unwrap();
 
     let (reserve_a, reserve_b) = env.get_reserves().await;
@@ -87,6 +88,7 @@ async fn test_exact_input_swap_low_price_impact() {
         )
         .with_params(|args| args.with_actor_id(trader))
         .await
+        .unwrap()
         .unwrap();
 
     // Calculate expected output
@@ -140,6 +142,7 @@ async fn test_exact_input_swap_low_price_impact_1() {
         )
         .with_params(|args| args.with_actor_id(lp_user))
         .await
+        .unwrap()
         .unwrap();
 
     let (reserve_a, reserve_b) = env.get_reserves().await;
@@ -168,6 +171,7 @@ async fn test_exact_input_swap_low_price_impact_1() {
         )
         .with_params(|args| args.with_actor_id(trader))
         .await
+        .unwrap()
         .unwrap();
 
     // Calculate expected output
@@ -211,6 +215,7 @@ async fn test_exact_input_swap_a_to_b_basic() {
         )
         .with_params(|args| args.with_actor_id(lp_user))
         .await
+        .unwrap()
         .unwrap();
 
     let (reserve_a, reserve_b) = env.get_reserves().await;
@@ -233,6 +238,7 @@ async fn test_exact_input_swap_a_to_b_basic() {
         )
         .with_params(|args| args.with_actor_id(trader))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, _) = env.get_balances(trader).await;
@@ -290,6 +296,7 @@ async fn test_exact_input_swap_b_to_a_basic() {
         )
         .with_params(|args| args.with_actor_id(lp_user))
         .await
+        .unwrap()
         .unwrap();
     let (reserve_a, reserve_b) = env.get_reserves().await;
 
@@ -311,6 +318,7 @@ async fn test_exact_input_swap_b_to_a_basic() {
         )
         .with_params(|args| args.with_actor_id(trader))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, _) = env.get_balances(trader).await;
@@ -368,6 +376,7 @@ async fn test_exact_input_different_swap_sizes() {
         )
         .with_params(|args| args.with_actor_id(lp_user))
         .await
+        .unwrap()
         .unwrap();
     let (initial_reserve_a, initial_reserve_b) = env.get_reserves().await;
 
@@ -452,6 +461,7 @@ async fn test_exact_input_swap_exceeds_slippage_tolerance() {
         )
         .with_params(|args| args.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     // User wants to make LARGE swap (50% of liquidity)
@@ -478,7 +488,7 @@ async fn test_exact_input_swap_exceeds_slippage_tolerance() {
         .await;
 
     assert!(
-        result.is_err(),
+        result.unwrap().is_err(),
         "Transaction should fail due to excessive slippage"
     );
 
@@ -509,6 +519,7 @@ async fn test_exact_input_swap_not_enough_funds() {
         )
         .with_params(|args| args.with_actor_id(lp_user))
         .await
+        .unwrap()
         .unwrap();
 
     let (reserve_a, _) = env.get_reserves().await;
@@ -526,10 +537,10 @@ async fn test_exact_input_swap_not_enough_funds() {
         .with_params(|args| args.with_actor_id(trader))
         .await;
 
-    assert!(result.is_err(), "Should fail due to insufficient balance");
+    assert_eq!(result.unwrap(),Err(PairError::InsufficientBalance));
 
     let msgs_in_msg_tracker = env.pair.msgs_in_msg_tracker().await.unwrap();
-    assert_eq!(msgs_in_msg_tracker.len(), 1);
+    assert!(msgs_in_msg_tracker.is_empty());
 
     let lock = env.pair.lock().await.unwrap();
     assert_eq!(lock, LockState::Free);

@@ -1,4 +1,4 @@
-use pair_client::{vft::Vft, SendTokenStage};
+use pair_client::{pair::SendTokenStage, vft::Vft};
 
 use crate::recovery::*;
 
@@ -35,7 +35,7 @@ async fn add_liquidity_recovery() {
         .with_params(|p| p.with_actor_id(user))
         .await;
 
-    assert!(res.is_err());
+    assert_eq!(res.unwrap(), Err(PairError::TokenTransferFailed));
 
     assert_paused(
         &pair,
@@ -47,11 +47,13 @@ async fn add_liquidity_recovery() {
     )
     .await;
 
-    assert!(lp_vft.is_paused().await.unwrap());
+    // Adding liquidity never consumes existing LP.
+    assert!(!lp_vft.is_paused().await.unwrap());
 
     pair.recover_paused()
         .with_params(|p| p.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
     assert_free(&pair).await;
     assert!(!lp_vft.is_paused().await.unwrap());
@@ -80,9 +82,10 @@ async fn remove_liquidity_recovery_unlock_b() {
     pair.add_liquidity(amount, amount, amount / 2, amount / 2, deadline)
         .with_params(|p| p.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
-    let lp = lp_vft.balance_of(user).await.unwrap();
+    let lp = lp_vft.balance_of(user).await.unwrap().unwrap();
 
     let (amount_a, amount_b) = pair.calculate_remove_liquidity(lp).await.unwrap();
     let (reserve_0_before, reserve_1_before) = pair.get_reserves().await.unwrap();
@@ -97,7 +100,7 @@ async fn remove_liquidity_recovery_unlock_b() {
         .with_params(|p| p.with_actor_id(user))
         .await;
 
-    assert!(res.is_err());
+    assert_eq!(res.unwrap(), Err(PairError::TokenTransferFailed));
 
     assert_paused(
         &pair,
@@ -116,13 +119,14 @@ async fn remove_liquidity_recovery_unlock_b() {
     pair.recover_paused()
         .with_params(|p| p.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let (reserve_0_after, reserve_1_after) = pair.get_reserves().await.unwrap();
     assert_eq!(reserve_0_after + amount_a, reserve_0_before);
     assert_eq!(reserve_1_after + amount_b, reserve_1_before);
 
-    let lp_after = lp_vft.balance_of(user).await.unwrap();
+    let lp_after = lp_vft.balance_of(user).await.unwrap().unwrap();
     assert!(lp_after.is_zero());
     assert_free(&pair).await;
     assert!(!lp_vft.is_paused().await.unwrap());

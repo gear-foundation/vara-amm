@@ -35,11 +35,34 @@ pub enum SwapType {
     },
 }
 
-struct SwapFinalize {
+#[derive(Debug, Clone)]
+pub(crate) struct SwapFinalize {
     new_reserve0: U256,
     new_reserve1: U256,
     new_fee0: U256,
     new_fee1: U256,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct AddLiquidityPlan {
+    token0: ActorId,
+    token1: ActorId,
+    amount_a: U256,
+    amount_b: U256,
+    liquidity: U256,
+    protocol_fee: U256,
+    first_liquidity: bool,
+    reserve0: U256,
+    reserve1: U256,
+    k_last: U256,
+    fee_to: ActorId,
+    config: Config,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum DeferredSettlement {
+    Add(ActorId, AddLiquidityPlan),
+    Swap(ActorId, SwapFinalize, U256, U256, bool),
 }
 
 impl<'a> PairService<'a> {
@@ -51,7 +74,9 @@ impl<'a> PairService<'a> {
         amount_b_min: U256,
         deadline: u64,
     ) -> Result<PairEvent, PairError> {
-        let (token0, token1, reserve0, reserve1, config) = self.with_state_mut(|st| {
+        let sender = msg::source();
+        let lp = self.lp_service();
+        let plan = self.with_state(|st| {
             if st.migrated {
                 return Err(PairError::PoolMigrated);
             }
@@ -68,95 +93,104 @@ impl<'a> PairService<'a> {
                 return Err(PairError::DeadlineExpired);
             }
 
-            Ok((
-                st.token0,
-                st.token1,
+            let (amount_a, amount_b) = amm_math::calculate_optimal_amounts(
                 st.reserve0,
                 st.reserve1,
-                st.config.clone(),
-            ))
-        })?;
-
-        let sender = msg::source();
-        let (amount_a, amount_b) = amm_math::calculate_optimal_amounts(
-            reserve0,
-            reserve1,
-            amount_a_desired,
-            amount_b_desired,
-            amount_a_min,
-            amount_b_min,
-        )?;
-        self.with_state_mut(|st| {
-            st.lock = LockState::Busy(LockCtx::AddLiqRefund {
-                user: sender,
-                token: token0,
-                amount: amount_a,
-            });
-        });
-        let _ = self.lp.pause.pause();
-        self.transfer_tokens_to_pool(sender, token0, token1, amount_a, amount_b, &config)
-            .await?;
-        let _ = self.lp.pause.resume();
-        // mint protocol fee (if fee_on)
-        {
-            let mut lp = self.lp_service();
-            self.with_state_mut(|st| mint_fee_lp(st, &mut lp))
-                .map_err(|_| PairError::Overflow)?;
-        }
-        // compute liquidity with total_supply AFTER protocol fee mint
-        let mut lp = self.lp_service();
-        let total_supply = lp.total_supply().unwrap_or(U256::zero());
-        let (reserve0_now, reserve1_now) = self.with_state(|st| (st.reserve0, st.reserve1));
-        let liquidity = amm_math::calculate_liquidity(
-            reserve0_now,
-            reserve1_now,
-            amount_a,
-            amount_b,
-            total_supply,
-        )?;
-        // mint MINIMUM_LIQUIDITY once (to dead address), then mint user liquidity
-        {
-            if total_supply.is_zero() {
-                mint_liquidity(
-                    &mut lp,
-                    LP_DEAD.into(),
-                    U256::from(amm_math::MINIMUM_LIQUIDITY),
-                )?
-            }
-            mint_liquidity(&mut lp, sender, liquidity)?;
-        }
-
-        // update reserves + k_last + unlock
-        self.with_state_mut(|st| {
-            st.reserve0 = st
+                amount_a_desired,
+                amount_b_desired,
+                amount_a_min,
+                amount_b_min,
+            )?;
+            let total_supply = lp.total_supply().map_err(|_| PairError::Overflow)?;
+            let protocol_fee = calculate_protocol_fee(st, total_supply)?;
+            let supply_after_fee = total_supply
+                .checked_add(protocol_fee)
+                .ok_or(PairError::Overflow)?;
+            let liquidity = amm_math::calculate_liquidity(
+                st.reserve0,
+                st.reserve1,
+                amount_a,
+                amount_b,
+                supply_after_fee,
+            )?;
+            let reserve0 = st
                 .reserve0
                 .checked_add(amount_a)
                 .ok_or(PairError::Overflow)?;
-            st.reserve1 = st
+            let reserve1 = st
                 .reserve1
                 .checked_add(amount_b)
                 .ok_or(PairError::Overflow)?;
-
-            // fee_on is "fee_to != 0" as in Uniswap V2
-            if !st.fee_to.is_zero() {
-                st.k_last = st
-                    .reserve0
-                    .checked_mul(st.reserve1)
-                    .ok_or(PairError::Overflow)?;
-            }
-
-            st.lock.set_free();
-            Ok::<_, PairError>(())
+            let k_last = if st.fee_to.is_zero() {
+                U256::zero()
+            } else {
+                reserve0.checked_mul(reserve1).ok_or(PairError::Overflow)?
+            };
+            Ok(AddLiquidityPlan {
+                token0: st.token0,
+                token1: st.token1,
+                amount_a,
+                amount_b,
+                liquidity,
+                protocol_fee,
+                first_liquidity: supply_after_fee.is_zero(),
+                reserve0,
+                reserve1,
+                k_last,
+                fee_to: st.fee_to,
+                config: st.config.clone(),
+            })
         })?;
 
-        // resume LP user ops when Free
-        let _ = self.lp.pause.resume();
+        // Reserve accounting needs an exclusive lock. An add does not consume any holder's LP.
+        self.with_state_mut(|st| {
+            st.settlement = Some(DeferredSettlement::Add(sender, plan.clone()));
+            st.lock = LockState::Busy(LockCtx::AddLiqRefund {
+                user: sender,
+                token: plan.token0,
+                amount: plan.amount_a,
+            });
+        });
+        self.transfer_tokens_to_pool(
+            sender,
+            plan.token0,
+            plan.token1,
+            plan.amount_a,
+            plan.amount_b,
+            &plan.config,
+        )
+        .await?;
+
+        self.finish_add(sender, &plan)
+    }
+
+    fn finish_add(&self, sender: ActorId, plan: &AddLiquidityPlan) -> Result<PairEvent, PairError> {
+        let mut lp = self.lp_service();
+        if !plan.protocol_fee.is_zero() {
+            mint_liquidity(&mut lp, plan.fee_to, plan.protocol_fee)?;
+        }
+        if plan.first_liquidity {
+            mint_liquidity(
+                &mut lp,
+                LP_DEAD.into(),
+                U256::from(amm_math::MINIMUM_LIQUIDITY),
+            )?;
+        }
+        mint_liquidity(&mut lp, sender, plan.liquidity)?;
+
+        self.with_state_mut(|st| {
+            st.reserve0 = plan.reserve0;
+            st.reserve1 = plan.reserve1;
+            st.k_last = plan.k_last;
+            st.settlement = None;
+            st.lock.set_free();
+        });
 
         Ok(PairEvent::LiquidityAdded {
             user_id: sender,
-            amount_a,
-            amount_b,
-            liquidity,
+            amount_a: plan.amount_a,
+            amount_b: plan.amount_b,
+            liquidity: plan.liquidity,
         })
     }
 
@@ -234,6 +268,7 @@ impl<'a> PairService<'a> {
                 if amount_a > st.reserve0 || amount_b > st.reserve1 {
                     return Err(PairError::InsufficientLiquidity);
                 }
+                st.removal_fee_to = st.fee_to;
                 st.lock = LockState::Busy(LockCtx::RemLiq {
                     user: sender,
                     liquidity,
@@ -264,7 +299,7 @@ impl<'a> PairService<'a> {
                 .checked_sub(amount_b)
                 .ok_or(PairError::Overflow)?;
 
-            if !st.fee_to.is_zero() {
+            if !st.removal_fee_to.is_zero() {
                 st.k_last = st
                     .reserve0
                     .checked_mul(st.reserve1)
@@ -309,6 +344,9 @@ impl<'a> PairService<'a> {
         })?;
 
         let program_id = exec::program_id();
+        if target.is_zero() || target == program_id {
+            return Err(PairError::InvalidMigrationTarget);
+        }
 
         self.with_state_mut(|st| {
             st.lock = LockState::Busy(LockCtx::MigrateAllLiquidity {
@@ -319,8 +357,15 @@ impl<'a> PairService<'a> {
             });
         });
 
-        let balance0 = token_operations::balance_of(token0, program_id, &config).await?;
-        let balance1 = token_operations::balance_of(token1, program_id, &config).await?;
+        let balances = async {
+            let first = token_operations::balance_of(token0, program_id, &config).await?;
+            let second = token_operations::balance_of(token1, program_id, &config).await?;
+            Ok((first, second))
+        }
+        .await;
+        let (balance0, balance1) = balances.inspect_err(|_| {
+            self.with_state_mut(|st| st.lock.set_free());
+        })?;
 
         if balance0.is_zero() && balance1.is_zero() {
             self.with_state_mut(|st| {
@@ -347,6 +392,7 @@ impl<'a> PairService<'a> {
             st.accrued_treasury_fee0 = U256::zero();
             st.accrued_treasury_fee1 = U256::zero();
             st.migrated = true;
+            st.lock.set_free();
         });
 
         Ok(PairEvent::LiquidityMigrated {
@@ -585,6 +631,15 @@ impl<'a> PairService<'a> {
         )?;
 
         // ---------- IO (await): no state borrow ----------
+        self.with_state_mut(|st| {
+            st.settlement = Some(DeferredSettlement::Swap(
+                sender,
+                finalize.clone(),
+                amount_in_total,
+                amount_out,
+                is_token0_to_token1,
+            ))
+        });
         self.execute_swap_transfers(
             sender,
             token_in,
@@ -595,8 +650,25 @@ impl<'a> PairService<'a> {
         )
         .await?;
 
-        // ---------- FINALIZE: short borrow ----------
+        Ok(self.finish_swap(
+            sender,
+            finalize,
+            amount_in_total,
+            amount_out,
+            is_token0_to_token1,
+        ))
+    }
+
+    fn finish_swap(
+        &self,
+        sender: ActorId,
+        finalize: SwapFinalize,
+        amount_in_total: U256,
+        amount_out: U256,
+        is_token0_to_token1: bool,
+    ) -> PairEvent {
         self.with_state_mut(|st| {
+            st.settlement = None;
             st.reserve0 = finalize.new_reserve0;
             st.reserve1 = finalize.new_reserve1;
             st.accrued_treasury_fee0 = finalize.new_fee0;
@@ -608,12 +680,12 @@ impl<'a> PairService<'a> {
         let _ = self.lp.pause.resume();
         self.with_tracker_mut(|tr| tr.clear_all());
 
-        Ok(PairEvent::Swap {
+        PairEvent::Swap {
             user_id: sender,
             amount_in: amount_in_total,
             amount_out,
             is_token0_to_token1,
-        })
+        }
     }
 
     pub async fn send_treasury_fees_from_pool(&self) -> Result<PairEvent, PairError> {
@@ -674,18 +746,17 @@ impl<'a> PairService<'a> {
 
         if !amount_a.is_zero() {
             self.transfer(token0, treasury_id, amount_a, &config, msg_id)
-                .await
-                .map_err(|_| PairError::TokenTransferFailed)?;
+                .await?;
         }
 
+        self.with_state_mut(|st| st.lock.advance_after_token0_ok());
         self.with_tracker_mut(|tr| {
             tr.insert_msg_status(msg_id, MessageStatus::SendingTreasuryTokenB);
         });
 
         if !amount_b.is_zero() {
             self.transfer(token1, treasury_id, amount_b, &config, msg_id)
-                .await
-                .map_err(|_| PairError::TokenTransferFailed)?;
+                .await?;
         }
 
         self.with_state_mut(|st| {
@@ -710,14 +781,65 @@ impl<'a> PairService<'a> {
         if !self.is_admin(&caller) {
             return Err(PairError::Unauthorized);
         }
-        let (ctx, token1, config) = self.with_state(|st| {
+        let (ctx, config) = self.with_state(|st| {
             let ctx = match st.lock.clone() {
                 LockState::Paused(ctx) => ctx,
                 _ => return Err(PairError::NotPaused),
             };
-            Ok((ctx, st.token1, st.config.clone()))
+            Ok((ctx, st.config.clone()))
         })?;
 
+        let late = self.with_tracker(|tracker| {
+            tracker
+                .unresolved
+                .map(|id| {
+                    tracker
+                        .get_msg_status(&id)
+                        .cloned()
+                        .ok_or(PairError::InvalidRecoveryState)
+                })
+                .transpose()
+        })?;
+        use MessageStatus::*;
+        if late
+            .as_ref()
+            .is_some_and(|status| status.reply_codec() != super::msg_tracker::ReplyCodec::None)
+        {
+            return Err(PairError::TransferOutcomeUnknown);
+        }
+        // Reserve the recovery path before any further token I/O.
+        self.with_state_mut(|st| st.lock = LockState::Busy(ctx.clone()));
+        self.with_tracker_mut(|tr| tr.unresolved = None);
+        match &late {
+            Some(
+                TokenALocked(false)
+                | TokenInTransfered(false)
+                | TokensAReturnComplete(true)
+                | TokenInReturnComplete(true),
+            ) => {
+                self.with_state_mut(|st| {
+                    st.lock.set_free();
+                    st.settlement = None;
+                });
+                self.lp.set_paused(false);
+                self.with_tracker_mut(|tr| tr.clear_all());
+                return Ok(None);
+            }
+            Some(TokenBLocked(true) | TokenOutTransfered(true)) => {
+                let settlement = self
+                    .with_state(|st| st.settlement.clone())
+                    .expect("missing transfer settlement");
+                let event = match settlement {
+                    DeferredSettlement::Add(user, plan) => self.finish_add(user, &plan)?,
+                    DeferredSettlement::Swap(user, plan, input, output, direction) => {
+                        self.finish_swap(user, plan, input, output, direction)
+                    }
+                };
+                self.with_tracker_mut(|tr| tr.clear_all());
+                return Ok(Some(event));
+            }
+            _ => {}
+        }
         let clear_tracker = || {
             self.with_tracker_mut(|tr| tr.clear_all());
         };
@@ -775,18 +897,15 @@ impl<'a> PairService<'a> {
                 amount_b,
                 stage,
             } => {
-                if stage != SendTokenStage::SendToken1 {
-                    return Err(PairError::InvalidRecoveryState);
-                }
-
-                // finish missing payout (token1)
-                let msg_id = msg::id();
-                self.with_tracker_mut(|tr| {
-                    tr.insert_msg_status(msg_id, MessageStatus::SendingMsgToUnlockTokenB);
-                });
-
-                self.transfer(token1, user, amount_b, &config, msg_id)
-                    .await?;
+                self.resume_payout(
+                    user,
+                    (amount_a, amount_b),
+                    stage,
+                    late.as_ref(),
+                    &config,
+                    false,
+                )
+                .await?;
 
                 let _ = self.lp.pause.resume();
                 // finalize exactly-once: mint_fee -> burn -> reserves -> k_last
@@ -804,7 +923,7 @@ impl<'a> PairService<'a> {
                         .checked_sub(amount_b)
                         .ok_or(PairError::Overflow)?;
 
-                    if !st.fee_to.is_zero() {
+                    if !st.removal_fee_to.is_zero() {
                         set_new_k_last(st)?;
                     }
 
@@ -828,17 +947,15 @@ impl<'a> PairService<'a> {
                 amount1,
                 stage,
             } => {
-                if stage != SendTokenStage::SendToken1 {
-                    return Err(PairError::InvalidRecoveryState);
-                }
-
-                let msg_id = msg::id();
-                self.with_tracker_mut(|tr| {
-                    tr.insert_msg_status(msg_id, MessageStatus::SendingMsgToUnlockTokenB);
-                });
-
-                self.transfer(token1, target, amount1, &config, msg_id)
-                    .await?;
+                self.resume_payout(
+                    target,
+                    (amount0, amount1),
+                    stage,
+                    late.as_ref(),
+                    &config,
+                    false,
+                )
+                .await?;
 
                 let event = self.with_state_mut(|st| -> Result<PairEvent, PairError> {
                     st.reserve0 = U256::zero();
@@ -869,17 +986,15 @@ impl<'a> PairService<'a> {
                 amount1,
                 stage,
             } => {
-                if stage != SendTokenStage::SendToken1 {
-                    return Err(PairError::InvalidRecoveryState);
-                }
-
-                let msg_id = msg::id();
-                self.with_tracker_mut(|tr| {
-                    tr.insert_msg_status(msg_id, MessageStatus::SendingTreasuryTokenB);
-                });
-
-                self.transfer(token1, treasury, amount1, &config, msg_id)
-                    .await?;
+                self.resume_payout(
+                    treasury,
+                    (amount0, amount1),
+                    stage,
+                    late.as_ref(),
+                    &config,
+                    true,
+                )
+                .await?;
 
                 let event = self.with_state_mut(|st| -> Result<PairEvent, PairError> {
                     st.accrued_treasury_fee0 = U256::zero();
@@ -910,6 +1025,67 @@ impl<'a> PairService<'a> {
         }
         Ok(None)
     }
+    async fn resume_payout(
+        &self,
+        recipient: ActorId,
+        (amount0, amount1): (U256, U256),
+        stage: SendTokenStage,
+        late: Option<&MessageStatus>,
+        config: &Config,
+        treasury: bool,
+    ) -> Result<(), PairError> {
+        use MessageStatus::*;
+        let token0_done = stage == SendTokenStage::SendToken1
+            || matches!(late, Some(TokenAUnlocked(true) | TreasuryTokenASent(true)));
+        let token1_done = matches!(late, Some(TokenBUnlocked(true) | TreasuryTokenBSent(true)));
+        let (token0, token1) = self.with_state(|st| (st.token0, st.token1));
+        let root = msg::id();
+        if !token0_done && !amount0.is_zero() {
+            let status = if treasury {
+                SendingTreasuryTokenA
+            } else {
+                SendingMsgToUnlockTokenA
+            };
+            self.with_tracker_mut(|tr| tr.insert_msg_status(root, status));
+            self.transfer(token0, recipient, amount0, config, root)
+                .await?;
+        }
+        self.with_state_mut(|st| st.lock.advance_after_token0_ok());
+        if !token1_done && !amount1.is_zero() {
+            let status = if treasury {
+                SendingTreasuryTokenB
+            } else {
+                SendingMsgToUnlockTokenB
+            };
+            self.with_tracker_mut(|tr| tr.insert_msg_status(root, status));
+            self.transfer(token1, recipient, amount1, config, root)
+                .await?;
+        }
+        Ok(())
+    }
+
+    // The pair is already exclusively locked. No token debit has been sent yet.
+    async fn preflight(
+        &self,
+        user: ActorId,
+        inputs: &[(ActorId, U256)],
+        config: &Config,
+    ) -> Result<(), PairError> {
+        for &(token, amount) in inputs {
+            if let Err(error) =
+                token_operations::check_funds(token, user, exec::program_id(), amount, config).await
+            {
+                self.with_state_mut(|st| {
+                    st.settlement = None;
+                    st.lock.set_free();
+                });
+                let _ = self.lp.pause.resume();
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     async fn transfer_tokens_to_pool(
         &self,
         sender: ActorId,
@@ -919,6 +1095,8 @@ impl<'a> PairService<'a> {
         amount_b: U256,
         config: &Config,
     ) -> Result<(), PairError> {
+        self.preflight(sender, &[(token0, amount_a), (token1, amount_b)], config)
+            .await?;
         let program_id = exec::program_id();
         let msg_id = msg::id();
 
@@ -937,7 +1115,7 @@ impl<'a> PairService<'a> {
             .transfer_from(token1, sender, program_id, amount_b, config, msg_id)
             .await;
 
-        if result.is_err() {
+        if matches!(result, Err(PairError::TokenTransferFailed)) {
             self.with_tracker_mut(|tr| {
                 tr.insert_msg_status(msg_id, MessageStatus::SendingMessageToReturnTokensA);
             });
@@ -946,6 +1124,7 @@ impl<'a> PairService<'a> {
                 .await?;
             return Err(PairError::TokenTransferFailed);
         }
+        result?;
         self.with_tracker_mut(|tr| tr.clear_all());
 
         Ok(())
@@ -967,15 +1146,20 @@ impl<'a> PairService<'a> {
         });
         let _ = self.lp.pause.pause();
 
-        self.transfer(token0, sender, amount_a, config, msg_id)
-            .await?;
+        if !amount_a.is_zero() {
+            self.transfer(token0, sender, amount_a, config, msg_id)
+                .await?;
+        }
+        self.with_state_mut(|st| st.lock.advance_after_token0_ok());
 
         self.with_tracker_mut(|tr| {
             tr.insert_msg_status(msg_id, MessageStatus::SendingMsgToUnlockTokenB);
         });
 
-        self.transfer(token1, sender, amount_b, config, msg_id)
-            .await?;
+        if !amount_b.is_zero() {
+            self.transfer(token1, sender, amount_b, config, msg_id)
+                .await?;
+        }
 
         let _ = self.lp.pause.resume();
         self.with_tracker_mut(|tr| tr.clear_all());
@@ -991,6 +1175,8 @@ impl<'a> PairService<'a> {
         amount_out: U256,
         config: &Config,
     ) -> Result<(), PairError> {
+        self.preflight(sender, &[(token_in, amount_in)], config)
+            .await?;
         let program_id = exec::program_id();
         let msg_id = msg::id();
 
@@ -1011,7 +1197,7 @@ impl<'a> PairService<'a> {
             .await;
 
         // Very unlikely
-        if result.is_err() {
+        if matches!(result, Err(PairError::TokenTransferFailed)) {
             self.with_tracker_mut(|tr| {
                 tr.insert_msg_status(msg_id, MessageStatus::SendingMessageToReturnTokenIn);
             });
@@ -1021,7 +1207,7 @@ impl<'a> PairService<'a> {
             return Err(PairError::TokenTransferFailed);
         }
 
-        Ok(())
+        result
     }
 }
 
@@ -1037,7 +1223,7 @@ impl<'a> PairService<'a> {
 /// Called internally before adding (`mint`) or removing (`burn`) liquidity to
 /// ensure protocol fees from accumulated swaps are accounted for.
 fn mint_fee_lp(state: &mut State, lp: &mut LpExposure<'_>) -> Result<(), PairError> {
-    let fee_to = state.fee_to;
+    let fee_to = state.removal_fee_to;
     let k_last = state.k_last;
     let fee_on = !fee_to.is_zero();
 

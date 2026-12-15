@@ -1,6 +1,10 @@
 use crate::*;
 use gtest::{Program, WasmProgram};
-use pair_client::{vft::VftImpl, LockCtx, LockState, Pair as PairClient, PairCtors};
+use pair_client::{
+    pair::{LockCtx, LockState},
+    vft::VftImpl,
+    Pair as PairClient, PairCtors,
+};
 mod liquidity;
 mod migration;
 mod swap;
@@ -25,6 +29,18 @@ impl WasmProgram for TokenMock {
         Ok(Some(vec![]))
     }
     fn handle(&mut self, _payload: Vec<u8>) -> gtest::Result<Option<Vec<u8>>, &'static str> {
+        let balance = ("Vft", "BalanceOf").encode();
+        if _payload.starts_with(&balance)
+            && !self
+                .replies
+                .first()
+                .is_some_and(|r| r.starts_with(&balance))
+        {
+            return Ok(Some(vft_balance(U256::MAX)));
+        }
+        if _payload.starts_with(&("Vft", "Allowance").encode()) {
+            return Ok(Some(("Vft", "Allowance", U256::MAX).encode()));
+        }
         let reply = if !self.replies.is_empty() {
             self.replies.remove(0)
         } else {
@@ -102,7 +118,7 @@ pub async fn deploy_pair_with_mocks(
         gas_for_token_ops: 20_000_000_000,
         gas_for_reply_deposit: 20_000_000_000,
         reply_timeout: 100,
-        gas_for_full_tx: 100_000_000_000,
+        gas_for_full_tx: 330_000_000_000,
     };
 
     let pair_program = env
@@ -133,7 +149,7 @@ async fn swap_recovery_exact_input() {
     system.init_logger();
     system.mint_to(ACTOR_ID, 1_000_000_000_000_000);
     let ok_tf = ("Vft", "TransferFrom", true).encode();
-    let no_tf = ("Vft", "TransferFrom", false).encode();
+
     let no_t = ("Vft", "Transfer", false).encode();
     let ok_t = ("Vft", "Transfer", true).encode();
 
@@ -146,7 +162,7 @@ async fn swap_recovery_exact_input() {
 
     let token_b_mock = TokenMock::new(vec![
         ok_tf.clone(), // token1 transfer_from (add liquidity)
-        no_tf.clone(), // token1 transfer_from fails
+        no_t.clone(),  // token1 Transfer fails
     ]);
 
     let token_a_id = 100;
@@ -168,7 +184,7 @@ async fn swap_recovery_exact_input() {
         gas_for_token_ops: 20_000_000_000,
         gas_for_reply_deposit: 20_000_000_000,
         reply_timeout: 100,
-        gas_for_full_tx: 100_000_000_000,
+        gas_for_full_tx: 330_000_000_000,
     };
     let pair_program = env
         .deploy::<pair_client::PairProgram>(program_code_id, b"salt".to_vec())
@@ -196,6 +212,7 @@ async fn swap_recovery_exact_input() {
     )
     .with_params(|args| args.with_actor_id(user))
     .await
+    .unwrap()
     .unwrap();
 
     let amount_in = U256::from(10000);
@@ -212,7 +229,7 @@ async fn swap_recovery_exact_input() {
         .with_params(|args| args.with_actor_id(user))
         .await;
     assert!(
-        result.is_err(),
+        result.unwrap().is_err(),
         "swap_exact_tokens_for_tokens should fail and put contract into paused state"
     );
     let lock = pair.lock().await.unwrap();
@@ -226,6 +243,7 @@ async fn swap_recovery_exact_input() {
     pair.recover_paused()
         .with_params(|args| args.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
     let lock = pair.lock().await.unwrap();
     assert_eq!(lock, LockState::Free);
@@ -237,7 +255,7 @@ async fn swap_recovery_exact_output() {
     system.init_logger();
     system.mint_to(ACTOR_ID, 1_000_000_000_000_000);
     let ok_tf = ("Vft", "TransferFrom", true).encode();
-    let no_tf = ("Vft", "TransferFrom", false).encode();
+
     let no_t = ("Vft", "Transfer", false).encode();
     let ok_t = ("Vft", "Transfer", true).encode();
 
@@ -250,7 +268,7 @@ async fn swap_recovery_exact_output() {
 
     let token_b_mock = TokenMock::new(vec![
         ok_tf.clone(), // token1 transfer_from (add liquidity)
-        no_tf.clone(), // token1 transfer_from fails
+        no_t.clone(),  // token1 Transfer fails
     ]);
 
     let token_a_id = 100;
@@ -272,7 +290,7 @@ async fn swap_recovery_exact_output() {
         gas_for_token_ops: 20_000_000_000,
         gas_for_reply_deposit: 20_000_000_000,
         reply_timeout: 100,
-        gas_for_full_tx: 100_000_000_000,
+        gas_for_full_tx: 330_000_000_000,
     };
     let pair_program = env
         .deploy::<pair_client::PairProgram>(program_code_id, b"salt".to_vec())
@@ -300,6 +318,7 @@ async fn swap_recovery_exact_output() {
     )
     .with_params(|args| args.with_actor_id(user))
     .await
+    .unwrap()
     .unwrap();
 
     let amount_out = U256::from(10000);
@@ -318,7 +337,7 @@ async fn swap_recovery_exact_output() {
         .with_params(|args| args.with_actor_id(user))
         .await;
     assert!(
-        result.is_err(),
+        result.unwrap().is_err(),
         "swap_exact_tokens_for_tokens should fail and put contract into paused state"
     );
     let lock = pair.lock().await.unwrap();
@@ -332,7 +351,65 @@ async fn swap_recovery_exact_output() {
     pair.recover_paused()
         .with_params(|args| args.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
     let lock = pair.lock().await.unwrap();
     assert_eq!(lock, LockState::Free);
+}
+
+#[tokio::test]
+async fn terminal_reply_needs_matching_admin_evidence() {
+    let system = System::new();
+    system.mint_to(ACTOR_ID, 1_000_000_000_000_000);
+    let Deployed { env, mut pair, .. } = deploy_pair_with_mocks(system, vec![vec![]], vec![]).await;
+    let amount = medium_amount();
+    let deadline = env.system().block_timestamp() + 100_000;
+    assert_eq!(
+        pair.add_liquidity(amount, amount, amount, amount, deadline)
+            .await
+            .unwrap(),
+        Err(PairError::TransferOutcomeUnknown)
+    );
+    let (root, request) = pair.reconciliation_request().await.unwrap().unwrap();
+    assert_eq!(
+        pair.recover_paused().await.unwrap(),
+        Err(PairError::TransferOutcomeUnknown)
+    );
+    assert_eq!(
+        pair.reconcile_transfer(root, request, false, [0; 32])
+            .await
+            .unwrap(),
+        Err(PairError::InvalidRecoveryState)
+    );
+    assert_eq!(
+        pair.reconcile_transfer(root, root, false, [1; 32])
+            .await
+            .unwrap(),
+        Err(PairError::InvalidRecoveryState)
+    );
+    env.system().mint_to(TRADER_3, 1_000_000_000_000_000);
+    assert_eq!(
+        pair.reconcile_transfer(root, request, false, [1; 32])
+            .with_params(|p| p.with_actor_id(TRADER_3.into()))
+            .await
+            .unwrap(),
+        Err(PairError::Unauthorized)
+    );
+    pair.reconcile_transfer(root, request, false, [1; 32])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        pair.reconcile_transfer(root, request, true, [2; 32])
+            .await
+            .unwrap(),
+        Err(PairError::InvalidRecoveryState)
+    );
+    pair.recover_paused().await.unwrap().unwrap();
+    assert_free(&pair).await;
+    assert_eq!(
+        pair.get_reserves().await.unwrap(),
+        (U256::zero(), U256::zero())
+    );
+    assert!(pair.msgs_in_msg_tracker().await.unwrap().is_empty());
 }

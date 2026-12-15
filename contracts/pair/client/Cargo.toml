@@ -4,14 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-mockall = { version = "0.12", optional = true }
+mockall = { version = "0.14", optional = true }
 sails-rs.workspace = true
 
 [build-dependencies]
 pair-app = { path = "../app" }
 sails-rs = { workspace = true, features = ["build"] }
-sails-idl-gen.workspace = true
-sails-client-gen.workspace = true
 
 [features]
 mocks = ["sails-rs/mockall", "dep:mockall"]

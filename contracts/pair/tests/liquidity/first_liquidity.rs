@@ -24,6 +24,7 @@ async fn test_first_liquidity_balanced_amounts() {
         )
         .with_params(|args| args.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, after_lp) = env.get_balances(user).await;
@@ -49,7 +50,7 @@ async fn test_first_liquidity_balanced_amounts() {
     );
 
     // Verify total supply includes minimum liquidity
-    let total_supply = env.lp_vft.total_supply().await.unwrap();
+    let total_supply = env.lp_vft.total_supply().await.unwrap().unwrap();
     assert_eq!(
         total_supply,
         expected_liquidity + U256::from(MINIMUM_LIQUIDITY),
@@ -78,7 +79,7 @@ async fn test_first_liquidity_minimum_amounts() {
         .await;
 
     assert!(
-        result.is_err(),
+        result.unwrap().is_err(),
         "Should fail with unsifficient liquidity minted"
     );
 
@@ -110,6 +111,7 @@ async fn test_first_liquidity_maximum_amounts() {
         )
         .with_params(|args| args.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, after_lp) = env.get_balances(user).await;
@@ -134,7 +136,7 @@ async fn test_first_liquidity_maximum_amounts() {
     );
 
     // Verify total supply
-    let total_supply = env.lp_vft.total_supply().await.unwrap();
+    let total_supply = env.lp_vft.total_supply().await.unwrap().unwrap();
     assert_eq!(
         total_supply,
         expected_liquidity + U256::from(1000),

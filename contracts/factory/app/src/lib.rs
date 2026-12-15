@@ -10,6 +10,7 @@ struct FactoryService(());
 #[derive(Debug, Default)]
 struct State {
     pair_id: CodeId,
+    creating: HashMap<(ActorId, ActorId), ()>,
     pairs: HashMap<(ActorId, ActorId), ActorId>,
     fee_to: ActorId,
     admin: ActorId,
@@ -18,7 +19,8 @@ struct State {
 }
 
 /// Config that will be used to send messages to the other programs or create programs.
-#[derive(Default, Debug, Decode, Encode, TypeInfo, Clone)]
+#[derive(Default, Debug, Decode, Encode, TypeInfo, ReflectHash, Clone)]
+#[reflect_hash(crate = sails_rs)]
 pub struct Config {
     /// Gas limit for token operations. Token operations include:
     /// - Mint
@@ -37,12 +39,35 @@ pub struct Config {
 static mut STATE: Option<State> = None;
 
 #[event]
-#[derive(Debug, Decode, Encode, TypeInfo)]
+#[derive(Debug, Decode, Encode, TypeInfo, ReflectHash)]
+#[reflect_hash(crate = sails_rs)]
 pub enum FactoryEvent {
+    PairCreationFailed {
+        token0: ActorId,
+        token1: ActorId,
+    },
     PairCreated {
         token0: ActorId,
         token1: ActorId,
         pair_address: ActorId,
+    },
+    PairAdded {
+        caller: ActorId,
+        token0: ActorId,
+        token1: ActorId,
+        pair_address: ActorId,
+    },
+    FeeToChanged {
+        previous: ActorId,
+        current: ActorId,
+    },
+    TreasuryIdChanged {
+        previous: ActorId,
+        current: ActorId,
+    },
+    AdminChanged {
+        previous: ActorId,
+        current: ActorId,
     },
 }
 
@@ -82,11 +107,13 @@ impl FactoryService {
 #[sails_rs::service(events = FactoryEvent)]
 impl FactoryService {
     #[export]
-    pub async fn create_pair(&mut self, token0: ActorId, token1: ActorId) {
-        let state = self.get_mut();
+    pub async fn create_pair(&mut self, token0: ActorId, token1: ActorId) -> Option<ActorId> {
+        let state = self.get();
         let (token0, token1) = sort_tokens(token0, token1);
 
-        if state.pairs.contains_key(&(token0, token1)) {
+        if state.creating.contains_key(&(token0, token1))
+            || state.pairs.contains_key(&(token0, token1))
+        {
             panic!("Pair exists")
         }
         if msg::value() != ONE_VARA {
@@ -99,7 +126,8 @@ impl FactoryService {
             gas_for_full_tx: state.config.gas_for_full_tx,
         };
 
-        let payload = pair_client::io::New::encode_params(
+        let payload = pair_client::io::New::encode_call(
+            0,
             pair_config,
             token0,
             token1,
@@ -117,9 +145,17 @@ impl FactoryService {
         )
         .unwrap_or_else(|e| panic!("{:?}", e));
 
-        let (pair_address, _) = create_program_future
-            .await
-            .unwrap_or_else(|e| panic!("{:?}", e));
+        self.get_mut().creating.insert((token0, token1), ());
+        let result = create_program_future.await;
+        let state = self.get_mut();
+        state.creating.remove(&(token0, token1));
+        // Return normally so the reservation removal survives a failed init.
+        let Ok((pair_address, _)) = result else {
+            self.emit_event(FactoryEvent::PairCreationFailed { token0, token1 })
+                .expect("creation failure event");
+            return None;
+        };
+        assert!(!state.pairs.contains_key(&(token0, token1)), "Pair exists");
         state.pairs.insert((token0, token1), pair_address);
 
         self.emit_event(FactoryEvent::PairCreated {
@@ -128,33 +164,49 @@ impl FactoryService {
             pair_address,
         })
         .expect("Error during event emission");
+        Some(pair_address)
     }
 
     #[export]
     pub fn change_fee_to(&mut self, fee_to: ActorId) {
-        let state = self.get();
+        let state = self.get_mut();
         if msg::source() != state.admin {
             panic!("Not admin")
         }
 
-        self.get_mut().fee_to = fee_to;
+        let previous = core::mem::replace(&mut state.fee_to, fee_to);
         for &pair_id in state.pairs.values() {
-            let payload = pair_client::pair::io::ChangeFeeTo::encode_params(fee_to);
+            let payload = pair_client::pair::io::ChangeFeeTo::encode_call(
+                pair_client::PairProgram::ROUTE_ID_PAIR,
+                fee_to,
+            );
             msg::send_bytes_with_gas(pair_id, payload, state.config.gas_to_change_fee_to, 0)
                 .expect("Error during sending message");
         }
+
+        self.emit_event(FactoryEvent::FeeToChanged {
+            previous,
+            current: fee_to,
+        })
+        .expect("Error during event emission");
     }
 
     #[export]
     pub fn add_pair(&mut self, token0: ActorId, token1: ActorId, pair_address: ActorId) {
         let state = self.get_mut();
-        if msg::source() != state.admin {
-            panic!("Not admin")
-        }
+        let caller = msg::source();
+        assert_eq!(caller, state.admin, "Not admin");
         let (token0, token1) = sort_tokens(token0, token1);
+        assert!(
+            !state.creating.contains_key(&(token0, token1)),
+            "Creation pending"
+        );
+        assert!(!pair_address.is_zero(), "Pair address must be nonzero");
+        assert!(!state.pairs.contains_key(&(token0, token1)), "Pair exists");
         state.pairs.insert((token0, token1), pair_address);
 
-        self.emit_event(FactoryEvent::PairCreated {
+        self.emit_event(FactoryEvent::PairAdded {
+            caller,
             token0,
             token1,
             pair_address,
@@ -164,27 +216,44 @@ impl FactoryService {
 
     #[export]
     pub fn change_treasury_id(&mut self, new_treasury_id: ActorId) {
-        let state = self.get();
-        if msg::source() != state.admin {
-            panic!("Not admin")
-        }
+        let state = self.get_mut();
+        assert_eq!(msg::source(), state.admin, "Not admin");
+        let previous = core::mem::replace(&mut state.treasury_id, new_treasury_id);
 
-        self.get_mut().treasury_id = new_treasury_id;
+        self.emit_event(FactoryEvent::TreasuryIdChanged {
+            previous,
+            current: new_treasury_id,
+        })
+        .expect("Error during event emission");
     }
 
     #[export]
     pub fn change_admin(&mut self, new_admin: ActorId) {
         let state = self.get_mut();
-        if msg::source() != state.admin {
-            panic!("Not admin")
-        }
+        assert_eq!(msg::source(), state.admin, "Not admin");
+        assert!(!new_admin.is_zero(), "Admin must be nonzero");
+        let previous = core::mem::replace(&mut state.admin, new_admin);
 
-        state.admin = new_admin;
+        self.emit_event(FactoryEvent::AdminChanged {
+            previous,
+            current: new_admin,
+        })
+        .expect("Error during event emission");
     }
 
     #[export]
     pub fn admin(&self) -> ActorId {
         self.get().admin
+    }
+
+    #[export]
+    pub fn admins(&self) -> Vec<ActorId> {
+        vec![self.get().admin]
+    }
+
+    #[export]
+    pub fn config(&self) -> Config {
+        self.get().config.clone()
     }
 
     #[export]
@@ -238,6 +307,22 @@ impl FactoryProgram {
         config: Config,
         treasury_id: ActorId,
     ) -> Self {
+        assert!(!admin.is_zero(), "Admin must be nonzero");
+        let budget = config
+            .gas_for_token_ops
+            .checked_add(config.gas_for_reply_deposit)
+            .and_then(|cost| cost.checked_mul(7))
+            .expect("Invalid gas budget");
+        assert!(
+            config.gas_for_token_ops > 0
+                && config.gas_for_reply_deposit > 0
+                && (1..=1000).contains(&config.reply_timeout)
+                && config.gas_for_full_tx > budget
+                && config.gas_for_full_tx < 750_000_000_000
+                && (1..750_000_000_000).contains(&config.gas_for_pair_creation)
+                && (1..750_000_000_000).contains(&config.gas_to_change_fee_to),
+            "Invalid factory config"
+        );
         FactoryService::init(pair_id, admin, fee_to, config, treasury_id);
         Self(())
     }

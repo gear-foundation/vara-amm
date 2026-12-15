@@ -23,6 +23,8 @@ impl PairProgram {
         treasury_id: ActorId,
         admin_id: ActorId,
     ) -> Self {
+        config.validate().expect("Invalid pair config");
+        assert!(!admin_id.is_zero(), "Admin must be nonzero");
         let lp = LpTokenState::new("LP".into(), "LP".into(), 18);
         let factory_id = sails_rs::gstd::msg::source();
 
@@ -36,7 +38,8 @@ impl PairProgram {
             ..Default::default()
         };
         let admins = vec![admin_id];
-        sails_rs::gstd::msg::reply_bytes(b"", 0).expect("Error during msg reply");
+        // Factory waits for the init reply before registering the new pair.
+        sails_rs::gstd::msg::reply_bytes([], 0).expect("Pair init reply");
         Self {
             pair_state: RefCell::new(pair_state),
             tracker: RefCell::new(MessageTracker::default()),

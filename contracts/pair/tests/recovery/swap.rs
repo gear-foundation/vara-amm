@@ -29,6 +29,7 @@ async fn swap_recovery_exact_input_a_to_b() {
     pair.add_liquidity(amount, amount, amount / 2, amount / 2, deadline)
         .with_params(|p| p.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let res = pair
@@ -41,7 +42,7 @@ async fn swap_recovery_exact_input_a_to_b() {
         .with_params(|p| p.with_actor_id(user))
         .await;
 
-    assert!(res.is_err());
+    assert_eq!(res.unwrap(), Err(PairError::TokenTransferFailed));
 
     assert_paused(
         &pair,
@@ -58,6 +59,7 @@ async fn swap_recovery_exact_input_a_to_b() {
     pair.recover_paused()
         .with_params(|p| p.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
     assert_free(&pair).await;
     assert!(!lp_vft.is_paused().await.unwrap());
@@ -90,6 +92,7 @@ async fn swap_recovery_exact_input_b_to_a() {
     pair.add_liquidity(amount, amount, amount / 2, amount / 2, deadline)
         .with_params(|p| p.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let res = pair
@@ -102,7 +105,7 @@ async fn swap_recovery_exact_input_b_to_a() {
         .with_params(|p| p.with_actor_id(user))
         .await;
 
-    assert!(res.is_err());
+    assert_eq!(res.unwrap(), Err(PairError::TokenTransferFailed));
 
     assert_paused(
         &pair,
@@ -119,6 +122,7 @@ async fn swap_recovery_exact_input_b_to_a() {
     pair.recover_paused()
         .with_params(|p| p.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
     assert_free(&pair).await;
     assert!(!lp_vft.is_paused().await.unwrap());
@@ -148,6 +152,7 @@ async fn swap_recovery_exact_output_a_to_b() {
     pair.add_liquidity(amount, amount, amount / 2, amount / 2, deadline)
         .with_params(|p| p.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let amount_in_total = pair.get_amount_in(amount_out, true).await.unwrap();
@@ -162,7 +167,7 @@ async fn swap_recovery_exact_output_a_to_b() {
         .with_params(|p| p.with_actor_id(user))
         .await;
 
-    assert!(res.is_err());
+    assert_eq!(res.unwrap(), Err(PairError::TokenTransferFailed));
 
     assert_paused(
         &pair,
@@ -179,6 +184,7 @@ async fn swap_recovery_exact_output_a_to_b() {
     pair.recover_paused()
         .with_params(|p| p.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
     assert_free(&pair).await;
     assert!(!lp_vft.is_paused().await.unwrap());
@@ -208,6 +214,7 @@ async fn swap_recovery_exact_output_b_to_a() {
     pair.add_liquidity(amount, amount, amount / 2, amount / 2, deadline)
         .with_params(|p| p.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let amount_in_total = pair.get_amount_in(amount_out, false).await.unwrap();
@@ -222,7 +229,7 @@ async fn swap_recovery_exact_output_b_to_a() {
         .with_params(|p| p.with_actor_id(user))
         .await;
 
-    assert!(res.is_err());
+    assert_eq!(res.unwrap(), Err(PairError::TokenTransferFailed));
 
     assert_paused(
         &pair,
@@ -239,6 +246,7 @@ async fn swap_recovery_exact_output_b_to_a() {
     pair.recover_paused()
         .with_params(|p| p.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
     assert_free(&pair).await;
     assert!(!lp_vft.is_paused().await.unwrap());

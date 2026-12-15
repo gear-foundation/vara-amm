@@ -22,6 +22,7 @@ async fn test_exact_output_swap_with_fee() {
         )
         .with_params(|args| args.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     // Get initial reserves
@@ -38,6 +39,7 @@ async fn test_exact_output_swap_with_fee() {
         .swap_tokens_for_exact_tokens(amount_out, amount_in_max, true, env.get_deadline())
         .with_params(|args| args.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, _) = env.get_balances(user).await;
@@ -146,6 +148,7 @@ async fn test_exact_output_swap_property_based_swap_invariants() {
             )
             .with_params(|args| args.with_actor_id(user))
             .await
+            .unwrap()
             .unwrap();
 
         let (reserve_a, reserve_b) = env.get_reserves().await;
@@ -182,6 +185,7 @@ async fn test_exact_output_swap_property_based_swap_invariants() {
             .swap_tokens_for_exact_tokens(amount_out, amount_in_max, a_to_b, env.get_deadline())
             .with_params(|args| args.with_actor_id(user))
             .await
+            .unwrap()
             .unwrap();
 
         let (after_a, after_b, _) = env.get_balances(user).await;
@@ -256,6 +260,7 @@ async fn test_exact_output_swap_edge_case_very_large_amounts() {
         )
         .with_params(|args| args.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let (reserve_a, reserve_b) = env.pair.get_reserves().await.unwrap();
@@ -271,6 +276,7 @@ async fn test_exact_output_swap_edge_case_very_large_amounts() {
         .swap_tokens_for_exact_tokens(amount_out, amount_in_max, true, env.get_deadline())
         .with_params(|args| args.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, _) = env.get_balances(user).await;
@@ -320,6 +326,7 @@ async fn test_exact_output_swap_edge_case_very_small_amounts() {
         )
         .with_params(|args| args.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     // Test very small swap
@@ -333,6 +340,7 @@ async fn test_exact_output_swap_edge_case_very_small_amounts() {
         .swap_tokens_for_exact_tokens(amount_out, amount_in_max, true, env.get_deadline())
         .with_params(|args| args.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, _) = env.get_balances(user).await;
@@ -385,6 +393,7 @@ async fn test_edge_case_extreme_price_ratios() {
         )
         .with_params(|args| args.with_actor_id(ACTOR_ID.into()))
         .await
+        .unwrap()
         .unwrap();
 
     let (reserve_a, reserve_b) = env.get_reserves().await;
@@ -400,6 +409,7 @@ async fn test_edge_case_extreme_price_ratios() {
         .swap_tokens_for_exact_tokens(amount_out, amount_in_max, true, env.get_deadline())
         .with_params(|args| args.with_actor_id(ACTOR_ID.into()))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, _) = env.get_balances(ACTOR_ID.into()).await;
@@ -450,6 +460,7 @@ async fn test_exact_output_swap_edge_case_insufficient_liquidity() {
         )
         .with_params(|args| args.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let (_reserve_a, reserve_b) = env.get_reserves().await;
@@ -465,7 +476,7 @@ async fn test_exact_output_swap_edge_case_insufficient_liquidity() {
         .await;
 
     assert!(
-        result.is_err(),
+        result.unwrap().is_err(),
         "Should fail when requesting more than available liquidity"
     );
 
@@ -478,7 +489,7 @@ async fn test_exact_output_swap_edge_case_insufficient_liquidity() {
         .await;
 
     assert!(
-        result.is_err(),
+        result.unwrap().is_err(),
         "Should fail when requesting entire reserve"
     );
 

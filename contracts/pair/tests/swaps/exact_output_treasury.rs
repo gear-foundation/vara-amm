@@ -26,6 +26,7 @@ async fn test_exact_output_swap_a_to_b_with_treasury_basic() {
         )
         .with_params(|args| args.with_actor_id(lp_user))
         .await
+        .unwrap()
         .unwrap();
 
     let (reserve_a, reserve_b) = env.get_reserves().await;
@@ -58,6 +59,7 @@ async fn test_exact_output_swap_a_to_b_with_treasury_basic() {
         )
         .with_params(|args| args.with_actor_id(trader))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, _) = env.get_balances(trader).await;
@@ -141,6 +143,7 @@ async fn test_exact_output_swap_a_to_b_with_treasury_basic() {
         .send_treasury_fees()
         .with_params(|args| args.with_actor_id(treasury_id))
         .await
+        .unwrap()
         .unwrap();
 
     let (_, fee_a_after, fee_b_after) = env.pair.get_treasury_info().await.unwrap();
@@ -198,6 +201,7 @@ async fn test_exact_output_swap_b_to_a_with_treasury_basic() {
         )
         .with_params(|args| args.with_actor_id(lp_user))
         .await
+        .unwrap()
         .unwrap();
 
     let (reserve_a, reserve_b) = env.get_reserves().await;
@@ -230,6 +234,7 @@ async fn test_exact_output_swap_b_to_a_with_treasury_basic() {
         )
         .with_params(|args| args.with_actor_id(trader))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, _) = env.get_balances(trader).await;
@@ -313,6 +318,7 @@ async fn test_exact_output_swap_b_to_a_with_treasury_basic() {
         .send_treasury_fees()
         .with_params(|args| args.with_actor_id(treasury_id))
         .await
+        .unwrap()
         .unwrap();
 
     let (_, fee_a_after, fee_b_after) = env.pair.get_treasury_info().await.unwrap();

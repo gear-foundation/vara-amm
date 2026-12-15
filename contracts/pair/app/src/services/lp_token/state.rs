@@ -14,7 +14,6 @@ const ALLOWANCES_CAPS: &[usize] = &[SHARD_SMALL, SHARD_SMALL, SHARD_MED, SHARD_M
 
 #[derive(Clone, Copy, Debug, Default, Decode, Encode, PartialEq, Eq, PartialOrd, Ord, TypeInfo)]
 #[codec(crate = sails_rs::scale_codec)]
-#[scale_info(crate = sails_rs::scale_info)]
 pub struct LpBalance(LeBytes<15>);
 
 pub type LpBalances = Balances<LpBalance>;

@@ -35,6 +35,7 @@ async fn test_remove_liquidity_basic() {
         )
         .with_params(|args| args.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let (final_a, final_b, final_lp) = env.get_balances(user).await;
@@ -98,6 +99,7 @@ async fn test_remove_liquidity_with_minimum_liquidity_impact() {
         )
         .with_params(|args| args.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, after_lp) = env.get_balances(user).await;
@@ -188,6 +190,7 @@ async fn test_remove_liquidity_after_price_change() {
         )
         .with_params(|args| args.with_actor_id(trader))
         .await
+        .unwrap()
         .unwrap();
 
     // LP removes all liquidity
@@ -202,6 +205,7 @@ async fn test_remove_liquidity_after_price_change() {
         .remove_liquidity(lp_balance, U256::zero(), U256::zero(), env.get_deadline())
         .with_params(|args| args.with_actor_id(lp_user))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, _) = env.get_balances(lp_user).await;
@@ -268,7 +272,7 @@ async fn test_remove_liquidity_insufficient_minimum() {
         .await;
 
     assert!(
-        result.is_err(),
+        result.unwrap().is_err(),
         "Should fail with insufficient minimum amounts"
     );
     println!("✅ Remove liquidity insufficient minimum test passed");
@@ -302,6 +306,6 @@ async fn test_remove_liquidity_expired_deadline() {
         .with_params(|args| args.with_actor_id(user))
         .await;
 
-    assert!(result.is_err(), "Should fail with expired deadline");
+    assert_eq!(result.unwrap(), Err(PairError::DeadlineExpired));
     println!("✅ Remove liquidity expired deadline test passed");
 }

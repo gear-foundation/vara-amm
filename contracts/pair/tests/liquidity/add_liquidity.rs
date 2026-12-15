@@ -1,6 +1,6 @@
 use crate::*;
+use pair_client::pair::LockState;
 use pair_client::vft::Vft;
-use pair_client::LockState;
 
 #[tokio::test]
 async fn test_add_liquidity_expired_deadline() {
@@ -26,7 +26,7 @@ async fn test_add_liquidity_expired_deadline() {
         .with_params(|args| args.with_actor_id(user))
         .await;
 
-    assert!(result.is_err(), "Should fail with expired deadline");
+    assert_eq!(result.unwrap(), Err(PairError::DeadlineExpired));
     println!("✅ Add liquidity expired deadline test passed");
 }
 
@@ -57,6 +57,7 @@ async fn test_add_liquidity_subsequent_perfect_ratio() {
         .add_liquidity(second_a, second_b, second_a, second_b, env.get_deadline())
         .with_params(|args| args.with_actor_id(user2))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, after_lp) = env.get_balances(user2).await;
@@ -67,7 +68,7 @@ async fn test_add_liquidity_subsequent_perfect_ratio() {
 
     // Verify LP tokens calculation
     let (reserve_a, reserve_b) = env.pair.get_reserves().await.unwrap();
-    let total_supply = env.lp_vft.total_supply().await.unwrap();
+    let total_supply = env.lp_vft.total_supply().await.unwrap().unwrap();
 
     let expected_liquidity = calculate_expected_liquidity_subsequent(
         second_a,
@@ -114,6 +115,7 @@ async fn test_add_liquidity_subsequent_excess_token_a() {
         .add_liquidity(desired_a, desired_b, min_a, min_b, env.get_deadline())
         .with_params(|args| args.with_actor_id(user2))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, _) = env.get_balances(user2).await;
@@ -162,6 +164,7 @@ async fn test_add_liquidity_subsequent_excess_token_b() {
         .add_liquidity(desired_a, desired_b, min_a, min_b, env.get_deadline())
         .with_params(|args| args.with_actor_id(user2))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, _) = env.get_balances(user2).await;
@@ -243,7 +246,7 @@ async fn test_add_liquidity_zero_amounts() {
         .with_params(|args| args.with_actor_id(user))
         .await;
 
-    assert!(result.is_err(), "Should fail with zero amounts");
+    assert_eq!(result.unwrap(), Err(PairError::ZeroLiquidity));
     println!("✅ Zero amounts test passed");
 }
 
@@ -272,14 +275,11 @@ async fn test_add_liquidity_insufficient_balance() {
         .with_params(|args| args.with_actor_id(user))
         .await;
 
-    assert!(
-        result.is_err(),
-        "Should fail due to insufficient balance in amount_a"
-    );
+    assert_eq!(result.unwrap(), Err(PairError::InsufficientBalance));
 
     // check msg tracker is empty
     let msgs_in_msg_tracker = env.pair.msgs_in_msg_tracker().await.unwrap();
-    assert_eq!(msgs_in_msg_tracker.len(), 1);
+    assert!(msgs_in_msg_tracker.is_empty());
 
     let lock = env.pair.lock().await.unwrap();
     assert_eq!(lock, LockState::Free);
@@ -296,17 +296,68 @@ async fn test_add_liquidity_insufficient_balance() {
         .with_params(|args| args.with_actor_id(user))
         .await;
 
-    assert!(
-        result.is_err(),
-        "Should fail due to insufficient balance in amount_b"
-    );
+    assert_eq!(result.unwrap(), Err(PairError::InsufficientBalance));
 
     // check msg tracker is empty
     let msgs_in_msg_tracker = env.pair.msgs_in_msg_tracker().await.unwrap();
-    assert_eq!(msgs_in_msg_tracker.len(), 2);
+    assert!(msgs_in_msg_tracker.is_empty());
 
     let lock = env.pair.lock().await.unwrap();
     assert_eq!(lock, LockState::Free);
 
     println!("Insufficient balance test passed");
+}
+
+#[tokio::test]
+async fn missing_second_allowance_never_debits_first_token() {
+    use extended_vft_client::vft::Vft as TokenVft;
+    let mut env = TestEnv::new(ActorId::zero()).await;
+    let user = ACTOR_ID.into();
+    let amount = medium_amount();
+    env.setup_user(ACTOR_ID, amount).await;
+    assert!(env
+        .token_b
+        .approve(env.pair.actor_id(), U256::zero())
+        .await
+        .unwrap());
+    let before = env.get_balances(user).await;
+    assert_eq!(
+        env.pair
+            .add_liquidity(amount, amount, amount, amount, env.get_deadline())
+            .await
+            .unwrap(),
+        Err(PairError::InsufficientAllowance)
+    );
+    assert_eq!(env.get_balances(user).await, before);
+    assert_eq!(env.get_reserves().await, (U256::zero(), U256::zero()));
+    assert_eq!(env.get_total_supply().await, U256::zero());
+    assert_eq!(env.pair.lock().await.unwrap(), LockState::Free);
+    assert!(env.pair.msgs_in_msg_tracker().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn tiny_first_deposit_leaves_pair_available_to_another_provider() {
+    let mut env = TestEnv::new(ActorId::zero()).await;
+    let amount = U256::from(100_000u64);
+    let zero = U256::zero();
+    env.setup_user(ACTOR_ID, amount).await;
+    env.setup_user(TRADER_1, amount).await;
+    let id = env.pair.actor_id();
+    assert_eq!(
+        env.pair
+            .add_liquidity(U256::one(), U256::one(), zero, zero, env.get_deadline())
+            .await
+            .unwrap(),
+        Err(PairError::InsufficientLiquidityMinted)
+    );
+    assert_eq!(env.get_balances(ACTOR_ID.into()).await, (amount, amount, zero));
+    assert_eq!(env.get_balances(id).await, (zero, zero, zero));
+    assert_eq!(env.get_reserves().await, (zero, zero));
+    assert_eq!(env.get_total_supply().await, zero);
+    assert_eq!(env.pair.lock().await.unwrap(), LockState::Free);
+    assert!(!env.lp_vft.is_paused().await.unwrap());
+    let minted = setup_initial_liquidity(&mut env, TRADER_1.into(), amount, amount).await;
+    assert_eq!(minted, amount - U256::from(MINIMUM_LIQUIDITY));
+    assert_eq!(env.get_reserves().await, (amount, amount));
+    assert_eq!(env.pair.lock().await.unwrap(), LockState::Free);
 }

@@ -21,6 +21,7 @@ pub async fn setup_initial_liquidity(
         )
         .with_params(|args| args.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let (_after_a, _after_b, after_lp) = env.get_balances(user).await;
@@ -74,7 +75,7 @@ pub async fn expect_minimum_amount_failure(
         .await;
 
     assert!(
-        result.is_err(),
+        result.unwrap().is_err(),
         "Should fail because of wrong minimum amount"
     );
 }
