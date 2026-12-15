@@ -1,6 +1,6 @@
 use crate::recovery::*;
+use pair_client::pair::SendTokenStage;
 use pair_client::vft::Vft;
-use pair_client::SendTokenStage;
 
 #[tokio::test]
 async fn treasury_payout_recovery_send_token1() {
@@ -44,6 +44,7 @@ async fn treasury_payout_recovery_send_token1() {
     pair.add_liquidity(amount, amount, amount / 2, amount / 2, deadline)
         .with_params(|p| p.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     // Make two swaps to accrue fees in both tokens.
@@ -58,6 +59,7 @@ async fn treasury_payout_recovery_send_token1() {
     )
     .with_params(|p| p.with_actor_id(user))
     .await
+    .unwrap()
     .unwrap();
 
     pair.swap_exact_tokens_for_tokens(
@@ -68,6 +70,7 @@ async fn treasury_payout_recovery_send_token1() {
     )
     .with_params(|p| p.with_actor_id(user))
     .await
+    .unwrap()
     .unwrap();
 
     // Check treasury fees are actually accrued
@@ -84,7 +87,7 @@ async fn treasury_payout_recovery_send_token1() {
         .send_treasury_fees()
         .with_params(|p| p.with_actor_id(treasury_id)) // caller must be treasury_id
         .await;
-    assert!(res.is_err());
+    assert_eq!(res.unwrap(), Err(PairError::TokenTransferFailed));
 
     assert_paused(
         &pair,
@@ -103,6 +106,7 @@ async fn treasury_payout_recovery_send_token1() {
     pair.recover_paused()
         .with_params(|p| p.with_actor_id(admin))
         .await
+        .unwrap()
         .unwrap();
 
     assert_free(&pair).await;
@@ -114,4 +118,41 @@ async fn treasury_payout_recovery_send_token1() {
         "treasury fees must be cleared after recovery"
     );
     assert!(!lp_vft.is_paused().await.unwrap());
+}
+
+#[tokio::test]
+async fn treasury_preserves_unknown_outcome_and_accrual() {
+    let system = System::new();
+    system.mint_to(ACTOR_ID, 1_000_000_000_000_000);
+    let Deployed { env, mut pair, .. } = deploy_pair_with_mocks(
+        system,
+        vec![vft_ok_tf(), vft_ok_tf(), vec![]],
+        vec![vft_ok_tf(), vft_ok_t()],
+    )
+    .await;
+    let amount = medium_amount();
+    let deadline = env.system().block_timestamp() + 100_000;
+    pair.add_liquidity(amount, amount, amount, amount, deadline)
+        .await
+        .unwrap()
+        .unwrap();
+    pair.swap_exact_tokens_for_tokens(U256::from(10_000), U256::zero(), true, deadline)
+        .await
+        .unwrap()
+        .unwrap();
+    let before = pair.get_treasury_info().await.unwrap();
+    assert!(!before.1.is_zero());
+    assert_eq!(
+        pair.send_treasury_fees().await.unwrap(),
+        Err(PairError::TransferOutcomeUnknown)
+    );
+    assert_eq!(pair.get_treasury_info().await.unwrap(), before);
+    assert_eq!(
+        pair.recover_paused().await.unwrap(),
+        Err(PairError::TransferOutcomeUnknown)
+    );
+    assert!(matches!(
+        pair.lock().await.unwrap(),
+        LockState::Paused(LockCtx::TreasuryPayout { .. })
+    ));
 }

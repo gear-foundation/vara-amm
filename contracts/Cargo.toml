@@ -8,6 +8,8 @@ members = [
     "pair/client",
 ]
 
+exclude = ["vendor/awesome-sails"]
+
 [workspace.package]
 authors = ["Gear Foundation <hello@gear.foundation>"]
 version = "1.1.0"
@@ -16,16 +18,13 @@ edition = "2021"
 publish = false
 
 [workspace.dependencies]
-gstd = "=1.10.0"
-gtest = "=1.10.0"
-sails-rs = "=0.10.2"
-sails-client-gen = "=0.10.2"
-sails-idl-gen = "=0.10.2"
-awesome-sails-utils = { git = "https://github.com/gear-tech/awesome-sails", version = "0.2.0" }
-awesome-sails-vft = { git = "https://github.com/gear-tech/awesome-sails", version = "0.2.0" }
-awesome-sails-vft-utils = { git = "https://github.com/gear-tech/awesome-sails", version = "0.2.0" }
-awesome-sails-vft-metadata = { git = "https://github.com/gear-tech/awesome-sails", version = "0.2.0" }
-awesome-sails-storage = { git = "https://github.com/gear-tech/awesome-sails", version = "0.2.0" }
+awesome-sails-utils = { path = "vendor/awesome-sails/utils" }
+awesome-sails-vft-utils = { path = "vendor/awesome-sails/crates/awesome-sails/vft/utils" }
+awesome-sails-vft-metadata = { path = "vendor/awesome-sails/crates/awesome-sails/vft-metadata" }
+gstd = "=2.2.1"
+gtest = "=2.2.1"
+sails-rs = "=2.0.2"
+sails-client-gen = "=2.0.0"
 
 log = "*"
 env_logger = "*"

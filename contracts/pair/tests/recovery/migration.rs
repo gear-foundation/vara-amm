@@ -1,6 +1,6 @@
 use crate::recovery::*;
+use pair_client::pair::SendTokenStage;
 use pair_client::vft::Vft;
-use pair_client::SendTokenStage;
 
 #[tokio::test]
 async fn migrate_all_liquidity_recovery_send_token1() {
@@ -45,6 +45,7 @@ async fn migrate_all_liquidity_recovery_send_token1() {
     pair.add_liquidity(amount, amount, amount / 2, amount / 2, deadline)
         .with_params(|p| p.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let (r0_before, r1_before) = pair.get_reserves().await.unwrap();
@@ -54,7 +55,7 @@ async fn migrate_all_liquidity_recovery_send_token1() {
 
     // should fail (token1 transfer returns false) and pause
     let res = pair.migrate_all_liquidity(target).await;
-    assert!(res.is_err());
+    assert_eq!(res.unwrap(), Err(PairError::TokenTransferFailed));
 
     // stage must be SendToken1 if token0 transfer succeeded
     assert_paused(
@@ -71,7 +72,7 @@ async fn migrate_all_liquidity_recovery_send_token1() {
     assert!(lp_vft.is_paused().await.unwrap());
 
     // recovery (admin only)
-    pair.recover_paused().await.unwrap();
+    pair.recover_paused().await.unwrap().unwrap();
 
     // state must be finalized
     assert_free(&pair).await;

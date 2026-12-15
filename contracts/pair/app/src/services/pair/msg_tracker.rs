@@ -1,6 +1,5 @@
-use crate::services::lp_token::state::LpTokenState;
+use crate::services::pair::PairService;
 use crate::services::pair::token_operations;
-use crate::services::pair::{PairService, State};
 use sails_rs::{collections::HashMap, gstd::msg, prelude::*};
 
 /// State machine which tracks state of each message that was submitted into
@@ -10,11 +9,14 @@ pub struct MessageTracker {
     /// Message states.
     pub message_info: HashMap<MessageId, MessageStatus>,
     //// reply_to -> root_msg_id
-    pub reply_to_root: HashMap<MessageId, MessageId>,
+    pub reply_to_root: HashMap<MessageId, (MessageId, MessageStatus)>,
+    pub unresolved: Option<MessageId>,
+    pub terminal: Option<(MessageId, MessageId)>,
 }
 
 /// State in which message processing can be.
-#[derive(Debug, Clone, PartialEq, Encode, Decode, TypeInfo)]
+#[derive(Debug, Clone, PartialEq, Encode, Decode, TypeInfo, ReflectHash)]
+#[reflect_hash(crate = sails_rs)]
 pub enum MessageStatus {
     // during add liquiduty
     SendingMsgToLockTokenA,
@@ -74,16 +76,20 @@ impl MessageTracker {
     }
 
     pub fn bind_reply(&mut self, reply_to: MessageId, root: MessageId) {
-        self.reply_to_root.insert(reply_to, root);
+        let stage = self.message_info[&root].clone();
+        self.reply_to_root.insert(reply_to, (root, stage));
     }
     pub fn take_root(&mut self, reply_to: &MessageId) -> Option<MessageId> {
-        self.reply_to_root.remove(reply_to)
+        let (root, stage) = self.reply_to_root.remove(reply_to)?;
+        (self.message_info.get(&root) == Some(&stage)).then_some(root)
     }
 
     /// Clear all tracked messages
     pub fn clear_all(&mut self) {
         self.message_info.clear();
         self.reply_to_root.clear();
+        self.unresolved = None;
+        self.terminal = None;
     }
 }
 
@@ -116,118 +122,88 @@ impl MessageStatus {
 }
 
 impl MessageStatus {
-    pub fn apply_reply(
-        &self,
-        ok: bool,
-        state: &mut State,
-        lp: &LpTokenState,
-        tr: &mut MessageTracker,
-        msg_id: MessageId,
-    ) {
+    pub fn confirmed(&self, ok: bool) -> Self {
         use MessageStatus::*;
-
         match self {
-            SendingMsgToLockTokenA => {
-                tr.update_msg_status(msg_id, TokenALocked(ok));
-                if !ok {
-                    state.lock.set_free();
-                    let _ = lp.pause.resume();
-                }
-            }
-            SendingMsgToLockTokenB => {
-                tr.update_msg_status(msg_id, TokenBLocked(ok));
-            }
-            SendingMessageToReturnTokensA => {
-                tr.update_msg_status(msg_id, TokensAReturnComplete(ok));
-                if ok {
-                    state.lock.set_free();
-                    let _ = lp.pause.resume();
-                } else {
-                    state.lock.pause_keep_ctx();
-                }
-            }
-
-            SendingMsgToTransferTokenIn => {
-                tr.update_msg_status(msg_id, TokenInTransfered(ok));
-                if !ok {
-                    state.lock.set_free();
-                    let _ = lp.pause.resume();
-                }
-            }
-            SendingMsgToTransferTokenOut => {
-                tr.update_msg_status(msg_id, TokenOutTransfered(ok));
-            }
-            SendingMessageToReturnTokenIn => {
-                tr.update_msg_status(msg_id, TokenInReturnComplete(ok));
-                if ok {
-                    state.lock.set_free();
-                    let _ = lp.pause.resume();
-                } else {
-                    state.lock.pause_keep_ctx();
-                }
-            }
-
-            SendingMsgToUnlockTokenA => {
-                tr.update_msg_status(msg_id, TokenAUnlocked(ok));
-                if ok {
-                    state.lock.advance_after_token0_ok();
-                } else {
-                    state.lock.pause_keep_ctx();
-                }
-            }
-            SendingMsgToUnlockTokenB => {
-                tr.update_msg_status(msg_id, TokenBUnlocked(ok));
-                if !ok {
-                    state.lock.pause_keep_ctx();
-                }
-            }
-
-            SendingTreasuryTokenA => {
-                tr.update_msg_status(msg_id, TreasuryTokenASent(ok));
-                if ok {
-                    state.lock.advance_after_token0_ok();
-                } else {
-                    state.lock.pause_keep_ctx();
-                }
-            }
-            SendingTreasuryTokenB => {
-                tr.update_msg_status(msg_id, TreasuryTokenBSent(ok));
-                if !ok {
-                    state.lock.pause_keep_ctx();
-                }
-            }
-
-            _ => {}
+            SendingMsgToLockTokenA => TokenALocked(ok),
+            SendingMsgToLockTokenB => TokenBLocked(ok),
+            SendingMessageToReturnTokensA => TokensAReturnComplete(ok),
+            SendingMsgToTransferTokenIn => TokenInTransfered(ok),
+            SendingMsgToTransferTokenOut => TokenOutTransfered(ok),
+            SendingMessageToReturnTokenIn => TokenInReturnComplete(ok),
+            SendingMsgToUnlockTokenA => TokenAUnlocked(ok),
+            SendingMsgToUnlockTokenB => TokenBUnlocked(ok),
+            SendingTreasuryTokenA => TreasuryTokenASent(ok),
+            SendingTreasuryTokenB => TreasuryTokenBSent(ok),
+            other => other.clone(),
         }
     }
 }
 
 impl<'a> PairService<'a> {
     pub fn on_reply(&self) {
-        let reply_to_id = msg::reply_to().expect("reply_to only in reply context"); // :contentReference[oaicite:3]{index=3}
-        let bytes = msg::load_bytes().expect("Unable to load bytes");
-
-        let root_msg_id = self.with_tracker_mut(|tr| tr.take_root(&reply_to_id));
-        let Some(root_msg_id) = root_msg_id else {
+        let reply_to_id = msg::reply_to().expect("reply_to only in reply context");
+        let Some((root, stage)) =
+            self.with_tracker(|tr| tr.reply_to_root.get(&reply_to_id).cloned())
+        else {
             return;
         };
-
-        let status = self.with_tracker(|tr| {
-            tr.get_msg_status(&root_msg_id)
-                .expect("Unexpected: msg info does not exist")
-                .clone()
-        });
-
-        let ok = match status.reply_codec() {
+        if !self
+            .with_tracker(|tr| tr.get_msg_status(&root) == Some(&stage) && tr.terminal.is_none())
+        {
+            return;
+        }
+        let bytes = msg::load_bytes().unwrap_or_default();
+        let result = match stage.reply_codec() {
             ReplyCodec::TransferFrom => token_operations::decode_transfer_from_reply(&bytes),
             ReplyCodec::Transfer => token_operations::decode_transfer_reply(&bytes),
             ReplyCodec::None => return,
         };
-
+        // Only a well-formed VFT acknowledgement establishes the transfer outcome.
         self.with_tracker_mut(|tr| {
-            self.with_state_mut(|st| {
-                status.apply_reply(ok, st, self.lp, tr, root_msg_id);
-            })
+            if let Some(ok) =
+                result.filter(|_| msg::reply_code().is_ok_and(|code| code.is_success()))
+            {
+                if tr.take_root(&reply_to_id) == Some(root) {
+                    tr.update_msg_status(root, stage.confirmed(ok));
+                }
+            } else {
+                tr.terminal = Some((root, reply_to_id));
+            }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_binding_is_consumed_once_for_its_recorded_stage() {
+        let root = MessageId::from([1; 32]);
+        let request = MessageId::from([2; 32]);
+        let mut tracker = MessageTracker::default();
+        tracker.insert_msg_status(root, MessageStatus::SendingMsgToLockTokenA);
+        tracker.bind_reply(request, root);
+
+        assert_eq!(tracker.take_root(&request), Some(root));
+        assert_eq!(tracker.take_root(&request), None);
+    }
+
+    #[test]
+    fn reply_for_an_earlier_stage_cannot_update_the_current_stage() {
+        let root = MessageId::from([1; 32]);
+        let first = MessageId::from([2; 32]);
+        let second = MessageId::from([3; 32]);
+        let mut tracker = MessageTracker::default();
+        tracker.insert_msg_status(root, MessageStatus::SendingMsgToLockTokenA);
+        tracker.bind_reply(first, root);
+        tracker.update_msg_status(root, MessageStatus::SendingMsgToLockTokenB);
+        tracker.bind_reply(second, root);
+        tracker.unresolved = Some(root);
+
+        assert_eq!(tracker.take_root(&first), None);
+        assert_eq!(tracker.unresolved, Some(root));
+        assert_eq!(tracker.take_root(&second), Some(root));
     }
 }

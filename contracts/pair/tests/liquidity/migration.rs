@@ -24,6 +24,7 @@ async fn test_migrate_all_liquidity_transfers_funds_and_disables_pool() {
         )
         .with_params(|args| args.with_actor_id(lp_user))
         .await
+        .unwrap()
         .unwrap();
 
     let (reserve_a, _) = env.get_reserves().await;
@@ -39,6 +40,7 @@ async fn test_migrate_all_liquidity_transfers_funds_and_disables_pool() {
         )
         .with_params(|args| args.with_actor_id(trader))
         .await
+        .unwrap()
         .unwrap();
 
     let (reserve0_before, reserve1_before) = env.get_reserves().await;
@@ -55,6 +57,7 @@ async fn test_migrate_all_liquidity_transfers_funds_and_disables_pool() {
         .migrate_all_liquidity(migration_target)
         .with_params(|args| args.with_actor_id(admin_id))
         .await
+        .unwrap()
         .unwrap();
 
     let (reserve0_after, reserve1_after) = env.get_reserves().await;
@@ -106,7 +109,7 @@ async fn test_migrate_all_liquidity_transfers_funds_and_disables_pool() {
         .with_params(|args| args.with_actor_id(trader))
         .await;
 
-    assert!(res.is_err(), "Swap must fail after pool migration");
+    assert_eq!(res.unwrap(), Err(PairError::PoolMigrated));
 
     let (trader_a_after, trader_b_after, _) = env.get_balances(trader).await;
     assert_eq!(
@@ -138,6 +141,7 @@ async fn test_migrate_all_liquidity_only_admin_can_call() {
         )
         .with_params(|args| args.with_actor_id(admin_id))
         .await
+        .unwrap()
         .unwrap();
 
     let res = env
@@ -146,10 +150,7 @@ async fn test_migrate_all_liquidity_only_admin_can_call() {
         .with_params(|args| args.with_actor_id(TRADER_1.into()))
         .await;
 
-    assert!(
-        res.is_err(),
-        "Non-admin must not be able to migrate liquidity"
-    );
+    assert_eq!(res.unwrap(), Err(PairError::Unauthorized));
 
     let (reserve0_after, reserve1_after) = env.get_reserves().await;
     assert!(

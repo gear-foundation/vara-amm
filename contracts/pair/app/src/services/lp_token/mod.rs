@@ -1,14 +1,12 @@
-use awesome_sails_storage::StorageRefCell;
-use awesome_sails_storage::{Storage, StorageMut};
 use awesome_sails_utils::{
     error::{EmitError, Error},
     math::{Max, NonZero, Zero},
     ok_if,
     pause::{Pausable, PausableRef, Pause},
 };
-use awesome_sails_vft_metadata::{Metadata, VftMetadata, VftMetadataExposure};
+use awesome_sails_vft_metadata::Metadata;
 use gstd::msg;
-use sails_rs::{cell::RefCell, gstd::services::Service, prelude::*};
+use sails_rs::{cell::RefCell, prelude::*};
 
 use crate::services::lp_token::state::{LpAllowances, LpBalance, LpBalances};
 
@@ -40,11 +38,11 @@ impl<'a> LpService<'a> {
     }
 
     fn allowances_ref(&self) -> PausableRef<'_, LpAllowances> {
-        Pausable::new(self.pause, StorageRefCell::new(self.allowances))
+        Pausable::new(self.pause, self.allowances)
     }
 
     fn balances_ref(&self) -> PausableRef<'_, LpBalances> {
-        Pausable::new(self.pause, StorageRefCell::new(self.balances))
+        Pausable::new(self.pause, self.balances)
     }
 
     pub fn is_admin(&self, account: &ActorId) -> bool {
@@ -61,9 +59,9 @@ impl<'a> LpService<'a> {
 }
 
 #[event]
-#[derive(Encode, Decode, TypeInfo)]
+#[derive(Encode, Decode, TypeInfo, ReflectHash)]
+#[reflect_hash(crate = sails_rs)]
 #[codec(crate = sails_rs::scale_codec)]
-#[scale_info(crate = sails_rs::scale_info)]
 pub enum Event {
     Approval {
         owner: ActorId,
@@ -87,18 +85,29 @@ pub enum Event {
     },
     Paused,
     Resumed,
+    BalancesShardAppended {
+        caller: ActorId,
+        capacity: u32,
+    },
+    AllowancesShardAppended {
+        caller: ActorId,
+        capacity: u32,
+    },
+    BalancesShardAllocated {
+        caller: ActorId,
+    },
+    AllowancesShardAllocated {
+        caller: ActorId,
+    },
 }
 
 #[service(events = Event)]
 impl LpService<'_> {
-    fn metadata_svc(&self) -> VftMetadataExposure<VftMetadata<StorageRefCell<'_, Metadata>>> {
-        VftMetadata::new(StorageRefCell::new(self.metadata)).expose(self.route())
-    }
     pub fn mint_internal(&mut self, to: ActorId, value: U256) -> Result<(), Error> {
         ok_if!(value.is_zero());
 
         self.balances_ref()
-            .get_mut()?
+            .write()?
             .mint(to.try_into()?, LpBalance::try_from(value)?.try_into()?)?;
 
         self.emit_event(Event::Minted { to, value })
@@ -108,7 +117,7 @@ impl LpService<'_> {
 
     pub fn burn_internal(&mut self, from: ActorId, value: U256) -> Result<(), Error> {
         self.balances_ref()
-            .get_mut()?
+            .write()?
             .burn(from.try_into()?, LpBalance::try_from(value)?.try_into()?)?;
 
         self.emit_event(Event::Burned { from, value })
@@ -118,17 +127,17 @@ impl LpService<'_> {
 
     #[export]
     pub fn name(&self) -> String {
-        self.metadata_svc().name()
+        self.metadata.borrow().name().into()
     }
 
     #[export]
     pub fn symbol(&self) -> String {
-        self.metadata_svc().symbol()
+        self.metadata.borrow().symbol().into()
     }
 
     #[export]
     pub fn decimals(&self) -> u8 {
-        self.metadata_svc().decimals()
+        self.metadata.borrow().decimals()
     }
 
     #[export(unwrap_result)]
@@ -141,7 +150,7 @@ impl LpService<'_> {
         let approval = LpBalance::try_from(value).unwrap_or(LpBalance::MAX);
         let value = if approval.is_max() { U256::MAX } else { value };
 
-        let previous = a.get_mut()?.set(
+        let previous = a.write()?.set(
             owner.try_into()?,
             spender.try_into()?,
             approval,
@@ -169,7 +178,7 @@ impl LpService<'_> {
 
         let mut b = self.balances_ref();
 
-        b.get_mut()?.transfer(
+        b.write()?.transfer(
             from.try_into()?,
             to,
             LpBalance::try_from(value)?.try_into()?,
@@ -204,14 +213,14 @@ impl LpService<'_> {
         let _value: NonZero<_> = LpBalance::try_from(value)?.try_into()?;
 
         // allowance-type == LpBalance, so this cast is consistent
-        a.get_mut()?.decrease(
+        a.write()?.decrease(
             _from,
             _spender,
             _value.non_zero_cast(),
             Syscall::block_height(),
         )?;
 
-        b.get_mut()?.transfer(_from, to, _value)?;
+        b.write()?.transfer(_from, to, _value)?;
 
         self.emit_event(Event::Transfer { from, to, value })
             .map_err(|_| EmitError)?;
@@ -222,7 +231,7 @@ impl LpService<'_> {
     #[export(unwrap_result)]
     pub fn allowance(&self, owner: ActorId, spender: ActorId) -> Result<U256, Error> {
         let a = self.allowances_ref();
-        let allowance = a.get()?.get(owner.try_into()?, spender.try_into()?);
+        let allowance = a.read()?.get(owner.try_into()?, spender.try_into()?);
 
         Ok(if allowance.is_max() {
             U256::MAX
@@ -234,33 +243,13 @@ impl LpService<'_> {
     #[export(unwrap_result)]
     pub fn balance_of(&self, account: ActorId) -> Result<U256, Error> {
         let b = self.balances_ref();
-        Ok(b.get()?.get(account.try_into()?).into())
+        Ok(b.read()?.get(account.try_into()?).into())
     }
 
     #[export(unwrap_result)]
     pub fn total_supply(&self) -> Result<U256, Error> {
         let b = self.balances_ref();
-        Ok(b.get()?.total_supply())
-    }
-
-    #[export]
-    pub fn pause(&mut self) {
-        self.ensure_admin();
-
-        if self.pause.pause() {
-            self.emit_event(Event::Paused)
-                .expect("Error during event emission")
-        }
-    }
-
-    #[export]
-    pub fn resume(&mut self) {
-        self.ensure_admin();
-
-        if self.pause.resume() {
-            self.emit_event(Event::Resumed)
-                .expect("Error during event emission")
-        }
+        Ok(b.read()?.total_supply())
     }
 
     #[export]
@@ -274,6 +263,11 @@ impl LpService<'_> {
         self.balances
             .borrow_mut()
             .try_append_shard(capacity as usize)?;
+        self.emit_event(Event::BalancesShardAppended {
+            caller: msg::source(),
+            capacity,
+        })
+        .map_err(|_| EmitError)?;
         Ok(())
     }
 
@@ -283,19 +277,37 @@ impl LpService<'_> {
         self.allowances
             .borrow_mut()
             .try_append_shard(capacity as usize)?;
-
+        self.emit_event(Event::AllowancesShardAppended {
+            caller: msg::source(),
+            capacity,
+        })
+        .map_err(|_| EmitError)?;
         Ok(())
     }
 
     #[export]
     pub fn alloc_next_balances_shard(&mut self) -> bool {
         self.ensure_admin();
-        self.balances.borrow_mut().allocate_next_shard()
+        let allocated = self.balances.borrow_mut().allocate_next_shard();
+        if allocated {
+            self.emit_event(Event::BalancesShardAllocated {
+                caller: msg::source(),
+            })
+            .expect("Error during event emission");
+        }
+        allocated
     }
 
     #[export]
     pub fn alloc_next_allowances_shard(&mut self) -> bool {
         self.ensure_admin();
-        self.allowances.borrow_mut().allocate_next_shard()
+        let allocated = self.allowances.borrow_mut().allocate_next_shard();
+        if allocated {
+            self.emit_event(Event::AllowancesShardAllocated {
+                caller: msg::source(),
+            })
+            .expect("Error during event emission");
+        }
+        allocated
     }
 }

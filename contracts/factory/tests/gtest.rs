@@ -11,7 +11,7 @@ fn default_factory_config() -> factory_client::Config {
         gas_for_token_ops: 20_000_000_000,
         gas_for_reply_deposit: 20_000_000_000,
         reply_timeout: 100,
-        gas_for_full_tx: 100_000_000_000,
+        gas_for_full_tx: 330_000_000_000,
         gas_for_pair_creation: 200_000_000_000,
         gas_to_change_fee_to: 20_000_000_000,
     }
@@ -42,7 +42,14 @@ async fn deploy_factory() -> (GtestEnv, Service<FactoryImpl, GtestEnv>, CodeId) 
         .await
         .unwrap();
 
-    (env, factory_program.factory(), pair_code_id)
+    let factory = factory_program.factory();
+    assert_eq!(factory.admins().await.unwrap(), vec![admin]);
+    assert_eq!(
+        factory.config().await.unwrap().reply_timeout,
+        default_factory_config().reply_timeout
+    );
+
+    (env, factory, pair_code_id)
 }
 
 #[tokio::test]
@@ -60,7 +67,8 @@ async fn factory_create_pair_happy_path_sorts_and_stores() {
         .create_pair(token_a, token_b)
         .with_params(|p| p.with_actor_id(user).with_value(ONE_VARA))
         .await
-        .unwrap();
+        .unwrap()
+        .expect("Pair init failed");
 
     // Event must contain sorted tokens and non-zero pair address
     let (t0, t1) = if token_a < token_b {
@@ -118,7 +126,8 @@ async fn factory_create_pair_rejects_duplicates() {
         .create_pair(token0, token1)
         .with_params(|p| p.with_actor_id(user).with_value(ONE_VARA))
         .await
-        .unwrap();
+        .unwrap()
+        .expect("Pair init failed");
 
     // second must fail
     let res = factory
@@ -156,6 +165,13 @@ async fn factory_add_pair_admin_only_and_sorts_key() {
         .with_params(|p| p.with_actor_id(admin))
         .await
         .unwrap();
+
+    let replacement = ActorId::from(778u64);
+    assert!(factory
+        .add_pair(token_b, token_a, replacement)
+        .with_params(|p| p.with_actor_id(admin))
+        .await
+        .is_err());
 
     let (t0, t1) = if token_a < token_b {
         (token_a, token_b)
@@ -262,4 +278,50 @@ async fn factory_change_admin_transfers_admin_permissions() {
         .await
         .unwrap();
     assert_eq!(factory.treasury_id().await.unwrap(), treasury);
+}
+
+#[tokio::test]
+async fn rejects_invalid_initial_gas_budget() {
+    let system = System::new();
+    let admin = ActorId::from(ADMIN_ID);
+    system.mint_to(admin, 100 * ONE_VARA);
+    let env = GtestEnv::new(system, admin);
+    let code = env.system().submit_code(factory::WASM_BINARY);
+    let pair_code = env.system().submit_code(pair::WASM_BINARY);
+    let mut config = default_factory_config();
+    config.gas_for_full_tx = 7 * (config.gas_for_token_ops + config.gas_for_reply_deposit);
+    let deployment = env
+        .deploy::<factory_client::FactoryClientProgram>(code, b"invalid".to_vec())
+        .new(pair_code, admin, admin, config, admin)
+        .await;
+    assert!(deployment.is_err());
+}
+
+#[tokio::test]
+async fn parallel_creations_reserve_one_normalized_pair() {
+    let (env, factory, _) = deploy_factory().await;
+    let system = env.system();
+    system.mint_to(USER_ID, 1000 * ONE_VARA);
+    let initial = system.programs().len();
+    let program = system.get_program(factory.actor_id()).unwrap();
+    let route = factory_client::FactoryClientProgram::ROUTE_ID_FACTORY;
+    let a = ActorId::from(30u64);
+    let b = ActorId::from(31u64);
+    let first =
+        program.send_bytes_with_value(USER_ID, io::CreatePair::encode_call(route, a, b), ONE_VARA);
+    let second =
+        program.send_bytes_with_value(USER_ID, io::CreatePair::encode_call(route, b, a), ONE_VARA);
+    let mut created = false;
+    let mut rejected = false;
+    for _ in 0..5 {
+        let block = system.run_next_block();
+        created |= block.succeed.contains(&first);
+        rejected |= block.failed.contains(&second);
+    }
+    assert!(created && rejected);
+    assert_eq!(system.programs().len(), initial + 1);
+    let address = factory.get_pair(a, b).await.unwrap();
+    assert!(!address.is_zero());
+    assert_eq!(factory.get_pair(b, a).await.unwrap(), address);
+    assert_eq!(factory.pairs().await.unwrap().len(), 1);
 }

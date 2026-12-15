@@ -22,7 +22,7 @@ async fn add_liquidity_failed_on_token0_does_not_leave_lp_paused_forever() {
         .with_params(|args| args.with_actor_id(user))
         .await;
 
-    assert!(result.is_err());
+    assert!(result.unwrap().is_err());
     assert!(!env.lp_vft.is_paused().await.unwrap());
 }
 
@@ -65,6 +65,7 @@ async fn send_treasury_fee_first_transfer_fail_pause_state_expected() {
     pair.add_liquidity(amount, amount, amount / 2, amount / 2, deadline)
         .with_params(|p| p.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     // Make two swaps to accrue fees in both tokens.
@@ -79,6 +80,7 @@ async fn send_treasury_fee_first_transfer_fail_pause_state_expected() {
     )
     .with_params(|p| p.with_actor_id(user))
     .await
+    .unwrap()
     .unwrap();
 
     pair.swap_exact_tokens_for_tokens(
@@ -89,6 +91,7 @@ async fn send_treasury_fee_first_transfer_fail_pause_state_expected() {
     )
     .with_params(|p| p.with_actor_id(user))
     .await
+    .unwrap()
     .unwrap();
 
     // Check treasury fees are actually accrued
@@ -105,7 +108,7 @@ async fn send_treasury_fee_first_transfer_fail_pause_state_expected() {
         .send_treasury_fees()
         .with_params(|p| p.with_actor_id(treasury_id)) // caller must be treasury_id
         .await;
-    assert!(res.is_err());
+    assert!(res.unwrap().is_err());
 
     assert!(lp_vft.is_paused().await.unwrap());
 
@@ -150,6 +153,7 @@ async fn swap_fail_return_token_does_not_leave_lp_paused_forever() {
     pair.add_liquidity(amount, amount, amount / 2, amount / 2, deadline)
         .with_params(|p| p.with_actor_id(user))
         .await
+        .unwrap()
         .unwrap();
 
     let (reserve_a_before, reserve_b_before) = pair.get_reserves().await.unwrap();
@@ -164,7 +168,7 @@ async fn swap_fail_return_token_does_not_leave_lp_paused_forever() {
         )
         .with_params(|p| p.with_actor_id(user))
         .await;
-    assert!(result.is_err());
+    assert!(result.unwrap().is_err());
     let (reserve_a_after, reserve_b_after) = pair.get_reserves().await.unwrap();
     assert_eq!(reserve_a_before, reserve_a_after);
     assert_eq!(reserve_b_before, reserve_b_after);

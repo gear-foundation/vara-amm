@@ -7,8 +7,8 @@ use pair_client::{Pair as PairClient, PairCtors, PairProgram};
 
 pub struct TestEnv {
     pub env: GtestEnv,
-    pub token_a: Service<extended_vft_client::vft::VftImpl, GtestEnv>,
-    pub token_b: Service<extended_vft_client::vft::VftImpl, GtestEnv>,
+    pub token_a: Service<extended_vft_client::vft::VftImpl, GtestEnv, RouteName>,
+    pub token_b: Service<extended_vft_client::vft::VftImpl, GtestEnv, RouteName>,
     pub pair: Service<PairImpl, GtestEnv>,
     pub lp_vft: Service<pair_client::vft::VftImpl, GtestEnv>,
 }
@@ -47,14 +47,17 @@ impl TestEnv {
         Actor<ExtendedVftClientProgram, GtestEnv>,
         Actor<PairProgram, GtestEnv>,
     ) {
-        let release_path = "../target/wasm32-gear/release/extended_vft.opt.wasm";
-        let debug_path = "../target/wasm32-gear/debug/extended_vft.opt.wasm";
-
-        let wasm_path = if std::path::Path::new(release_path).exists() {
-            release_path
-        } else {
-            debug_path
-        };
+        let wasm_path = std::env::var_os("RIVR_TEST_VFT_WASM")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                let release =
+                    std::path::PathBuf::from("../target/wasm32-gear/release/extended_vft.opt.wasm");
+                if release.exists() {
+                    release
+                } else {
+                    "../target/wasm32-gear/debug/extended_vft.opt.wasm".into()
+                }
+            });
 
         let token_code_id = env.system().submit_code_file(wasm_path);
 
@@ -135,7 +138,7 @@ impl TestEnv {
 
         let token_b_balance = self.token_b.balance_of(user).await.unwrap();
 
-        let lp_balance = self.lp_vft.balance_of(user).await.unwrap();
+        let lp_balance = self.lp_vft.balance_of(user).await.unwrap().unwrap();
         (token_a_balance, token_b_balance, lp_balance)
     }
 
@@ -146,7 +149,7 @@ impl TestEnv {
 
     /// Get total LP token supply
     pub async fn get_total_supply(&self) -> U256 {
-        self.lp_vft.total_supply().await.unwrap()
+        self.lp_vft.total_supply().await.unwrap().unwrap()
     }
 
     /// Get current pair price (B tokens per A token)

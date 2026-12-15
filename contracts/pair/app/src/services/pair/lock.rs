@@ -1,5 +1,6 @@
 use crate::*;
-#[derive(Debug, Default, Clone, Encode, Decode, TypeInfo, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Encode, Decode, TypeInfo, ReflectHash, PartialEq, Eq)]
+#[reflect_hash(crate = sails_rs)]
 pub enum LockState {
     #[default]
     Free,
@@ -36,7 +37,8 @@ impl LockState {
     }
 }
 
-#[derive(Debug, Clone, Encode, Decode, TypeInfo, PartialEq, Eq)]
+#[derive(Debug, Clone, Encode, Decode, TypeInfo, ReflectHash, PartialEq, Eq)]
+#[reflect_hash(crate = sails_rs)]
 pub enum LockCtx {
     /// remove_liquidity: we are doing sequential payouts. Stage tells where we are.
     RemLiq {
@@ -73,7 +75,8 @@ pub enum LockCtx {
     AdminPause,
 }
 
-#[derive(Debug, Clone, Encode, Decode, TypeInfo, PartialEq, Eq)]
+#[derive(Debug, Clone, Encode, Decode, TypeInfo, ReflectHash, PartialEq, Eq)]
+#[reflect_hash(crate = sails_rs)]
 pub enum SendTokenStage {
     SendToken0, // about to send token0
     SendToken1, // token0 already done, about to send token1 (critical if fails)

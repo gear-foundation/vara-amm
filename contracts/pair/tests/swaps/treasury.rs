@@ -26,6 +26,7 @@ async fn test_failed_swap_does_not_change_treasury() {
         )
         .with_params(|args| args.with_actor_id(lp_user))
         .await
+        .unwrap()
         .unwrap();
 
     let (treasury_addr_before, fee0_before, fee1_before) =
@@ -53,7 +54,7 @@ async fn test_failed_swap_does_not_change_treasury() {
         .await;
 
     assert!(
-        result.is_err(),
+        result.unwrap().is_err(),
         "Swap with insufficient funds must fail, not succeed"
     );
 
@@ -74,7 +75,7 @@ async fn test_failed_swap_does_not_change_treasury() {
         .with_params(|args| args.with_actor_id(treasury_id))
         .await;
     assert!(
-        result.is_err(),
+        result.unwrap().is_err(),
         "Send treasury fees must fail if there are no accrued fees"
     );
 }
@@ -104,6 +105,7 @@ async fn test_treasury_accumulates_over_multiple_swaps_and_single_collect() {
         )
         .with_params(|args| args.with_actor_id(lp_user))
         .await
+        .unwrap()
         .unwrap();
 
     let denom_bps = U256::from(FEE_DENOM_BPS);
@@ -122,6 +124,7 @@ async fn test_treasury_accumulates_over_multiple_swaps_and_single_collect() {
         .swap_exact_tokens_for_tokens(amount_in1, quoted_out1, true, env.get_deadline())
         .with_params(|args| args.with_actor_id(trader))
         .await
+        .unwrap()
         .unwrap();
 
     let fee1_0 = amount_in1
@@ -140,6 +143,7 @@ async fn test_treasury_accumulates_over_multiple_swaps_and_single_collect() {
         .swap_exact_tokens_for_tokens(amount_in2, quoted_out2, false, env.get_deadline())
         .with_params(|args| args.with_actor_id(trader))
         .await
+        .unwrap()
         .unwrap();
 
     let fee2_1 = amount_in2
@@ -158,6 +162,7 @@ async fn test_treasury_accumulates_over_multiple_swaps_and_single_collect() {
         .swap_tokens_for_exact_tokens(amount_out3, quoted_in3, true, env.get_deadline())
         .with_params(|args| args.with_actor_id(trader))
         .await
+        .unwrap()
         .unwrap();
 
     // For exact output: treasury = quoted_in - amount_in_for_pool
@@ -186,6 +191,7 @@ async fn test_treasury_accumulates_over_multiple_swaps_and_single_collect() {
         .send_treasury_fees()
         .with_params(|args| args.with_actor_id(treasury_id))
         .await
+        .unwrap()
         .unwrap();
 
     let (_, fee0_final, fee1_final) = env.pair.get_treasury_info().await.unwrap();
@@ -240,6 +246,7 @@ async fn test_treasury_fee_zero_for_tiny_amounts_due_to_floor() {
         )
         .with_params(|args| args.with_actor_id(lp_user))
         .await
+        .unwrap()
         .unwrap();
 
     let (treasury_addr_before, fee0_before, fee1_before) =
@@ -285,6 +292,7 @@ async fn test_treasury_fee_zero_for_tiny_amounts_due_to_floor() {
         )
         .with_params(|args| args.with_actor_id(trader))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, _) = env.get_balances(trader).await;

@@ -72,6 +72,7 @@ async fn test_multiple_lps_with_swap_fees_and_withdrawal() {
             )
             .with_params(|args| args.with_actor_id(lp_user.into()))
             .await
+            .unwrap()
             .unwrap();
 
         let (_after_a, _after_b, after_lp) = env.get_balances(lp_user.into()).await;
@@ -84,7 +85,7 @@ async fn test_multiple_lps_with_swap_fees_and_withdrawal() {
     // Get state after all LPs added liquidity
     let (initial_reserve_a, initial_reserve_b) = env.pair.get_reserves().await.unwrap();
     let initial_k = initial_reserve_a * initial_reserve_b;
-    let total_lp_supply = env.lp_vft.total_supply().await.unwrap();
+    let total_lp_supply = env.lp_vft.total_supply().await.unwrap().unwrap();
 
     println!("\nInitial state after LP setup:");
     println!(
@@ -122,6 +123,7 @@ async fn test_multiple_lps_with_swap_fees_and_withdrawal() {
                 )
                 .with_params(|args| args.with_actor_id(swapper.into()))
                 .await
+                .unwrap()
                 .unwrap();
 
             let (after_a, _after_b, _) = env.get_balances(swapper.into()).await;
@@ -150,6 +152,7 @@ async fn test_multiple_lps_with_swap_fees_and_withdrawal() {
                 )
                 .with_params(|args| args.with_actor_id(swapper.into()))
                 .await
+                .unwrap()
                 .unwrap();
 
             let (_, after_b, _) = env.get_balances(swapper.into()).await;
@@ -208,6 +211,7 @@ async fn test_multiple_lps_with_swap_fees_and_withdrawal() {
             )
             .with_params(|args| args.with_actor_id(lp_user.into()))
             .await
+            .unwrap()
             .unwrap();
 
         let (after_a, after_b, after_lp) = env.get_balances(lp_user.into()).await;
@@ -297,7 +301,7 @@ async fn test_multiple_lps_with_swap_fees_and_withdrawal() {
 
     // Final verification
     let (final_reserve_a, final_reserve_b) = env.pair.get_reserves().await.unwrap();
-    let final_lp_supply = env.lp_vft.total_supply().await.unwrap();
+    let final_lp_supply = env.lp_vft.total_supply().await.unwrap().unwrap();
 
     println!("\nFINAL RESULTS:");
     println!(
@@ -327,6 +331,7 @@ async fn test_multiple_lps_with_swap_fees_and_withdrawal() {
         )
         .with_params(|args| args.with_actor_id(FEE_TO.into()))
         .await
+        .unwrap()
         .unwrap();
 
     let (after_a, after_b, after_lp) = env.get_balances(FEE_TO.into()).await;
@@ -374,7 +379,7 @@ async fn test_multiple_lps_with_swap_fees_and_withdrawal() {
     );
 
     // Final check - only MINIMUM_LIQUIDITY should remain
-    let final_final_lp_supply = env.lp_vft.total_supply().await.unwrap();
+    let final_final_lp_supply = env.lp_vft.total_supply().await.unwrap().unwrap();
     assert_eq!(
         final_final_lp_supply,
         U256::from(1000),
